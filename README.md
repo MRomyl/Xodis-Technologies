@@ -2,7 +2,7 @@
 
 Xodis is a custom PC storefront, configurator and service desk. React and TypeScript power the storefront. Express handles server-side quotes, account sessions and test checkout. PostgreSQL stores components, supplier offers, saved builds, orders and repair requests.
 
-The catalog includes 523 sourced records plus 18 demonstration products and gaming and workstation presets. Imported specifications are separate from retailer offers. Offers in the demonstration catalog are labeled with their source and observation time. Stripe accepts test credentials only and the procurement workflow records administrative approval without transmitting purchases.
+The catalog includes 523 sourced records plus 19 demonstration products and gaming and workstation presets. Imported specifications are separate from retailer offers. Offers in the demonstration catalog are labeled with their source and observation time. Stripe accepts test credentials only and the procurement workflow records administrative approval without transmitting purchases.
 
 ## Run with Docker Compose
 

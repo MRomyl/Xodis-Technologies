@@ -1,6 +1,6 @@
 # Catalog expansion
 
-The December 8, 2026 snapshot supplies 523 sourced records. Combined with the 18 original demo products, the stock installation has 541 catalog records. Database setup imports the snapshot idempotently and preserves existing product IDs, carts and saved configurations.
+The December 8, 2026 snapshot supplies 523 sourced records. Combined with the 19 original demo products, the stock installation has 542 catalog records. Database setup imports the snapshot idempotently and preserves existing product IDs, carts and saved configurations.
 
 | Category | Sourced additions | Requested target |
 | --- | ---: | ---: |
