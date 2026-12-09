@@ -29,18 +29,23 @@ function Price({offer}:{offer:Offer|null}) {
     {offer.product_url&&<a className="text-link" href={offer.product_url} target="_blank" rel="noreferrer">Supplier listing</a>}
   </div>
 }
-function Checklist<T extends string>({label,options,selected,onChange}:{
-  label:string;options:{value:T;label:string}[];selected?:T|T[];onChange:(values:T[])=>void
+function Checklist<T extends string>({label,options,selected,available,updating,onChange}:{
+  label:string;options:{value:T;label:string}[];selected?:T|T[];available?:string[];updating?:boolean;onChange:(values:T[])=>void
 }) {
   const values=Array.isArray(selected)?selected:selected===undefined?[]:[selected]
   if(!options.length) return null
   return <fieldset className="catalog-checklist">
     <legend>{label}</legend>
-    <div className="catalog-checklist-options">{options.map(option=><label className="checkbox" key={option.value}>
-      <input type="checkbox" checked={values.includes(option.value)} onChange={event=>onChange(
-        event.target.checked?[...values,option.value]:values.filter(value=>value!==option.value)
-      )}/>{option.label}
-    </label>)}</div>
+    <div className="catalog-checklist-options">{options.map(option=>{
+      const checked=values.includes(option.value)
+      const unavailable=available!==undefined&&!available.some(value=>value.toLowerCase()===option.value.toLowerCase())
+      return <label className={'checkbox'+(unavailable&&!checked?' unavailable':'')} key={option.value}
+        title={unavailable&&!checked?'No products match this option with your other selections.':undefined}>
+        <input type="checkbox" checked={checked} disabled={!checked&&(updating||unavailable)} onChange={event=>onChange(
+          event.target.checked?[...values,option.value]:values.filter(value=>value!==option.value)
+        )}/>{option.label}
+      </label>
+    })}</div>
   </fieldset>
 }
 const checklistOptions=(values:string[]=[])=>values.map(value=>({value,label:value==='true'?'Yes':value==='false'?'No':value}))
@@ -55,6 +60,7 @@ export function CatalogBrowser({category,suppliers,parts,replace,action}:{catego
   const [options,setOptions]=useState<Record<string,string[]>>({})
   const [optionsError,setOptionsError]=useState('')
   const [optionsLoading,setOptionsLoading]=useState(true)
+  const [availability,setAvailability]=useState<{request:string;options:Record<string,string[]>|null}>()
   const apply=(update:Partial<BrowseInput>)=>setQuery(previous=>({...previous,page:1,...update}))
   const selected=category??selectedCategory
   const request=JSON.stringify({...query,category:selected,parts,replace})
@@ -68,6 +74,22 @@ export function CatalogBrowser({category,suppliers,parts,replace,action}:{catego
       .finally(()=>{if(current)setOptionsLoading(false)})
     return ()=>{current=false}
   },[selected])
+  const activeFilters=JSON.stringify({
+    category:selected,
+    manufacturer:query.manufacturer,
+    specs:Object.fromEntries(Object.entries(query.specs??{}).filter(([,values])=>values.length)),
+  })
+  const hasAttributeFilters=Boolean(query.manufacturer?.length||Object.values(query.specs??{}).some(values=>values.length))
+  const available=hasAttributeFilters&&availability?.request===activeFilters?availability.options:undefined
+  const updating=hasAttributeFilters&&available===undefined
+  useEffect(()=>{
+    if(!hasAttributeFilters) return
+    let current=true
+    void api<Record<string,string[]>>('/catalog/filter-options','POST',JSON.parse(activeFilters))
+      .then(options=>{if(current)setAvailability({request:activeFilters,options})})
+      .catch(()=>{if(current)setAvailability({request:activeFilters,options:null})})
+    return ()=>{current=false}
+  },[activeFilters,hasAttributeFilters])
   useEffect(()=>{
     let current=true
     setResult(undefined);setError('')
@@ -104,7 +126,7 @@ export function CatalogBrowser({category,suppliers,parts,replace,action}:{catego
       <div className="actions" aria-label="Catalog view">{(['grid','table'] as const).map(view=><button key={view} className="button secondary small" aria-pressed={mode===view} onClick={()=>setMode(view)}>{view==='grid'?'Grid':'Table'}</button>)}</div>
     </div>
     <details className="catalog-facets"><summary>Product filters</summary>{optionsError&&<p className="issue" role="alert">{optionsError}</p>}<div className="catalog-filters">
-      <Checklist label="Manufacturer" options={checklistOptions(options.manufacturer)} selected={query.manufacturer} onChange={manufacturer=>apply({manufacturer})}/>
+      <Checklist label="Manufacturer" options={checklistOptions(options.manufacturer)} selected={query.manufacturer} available={available?available.manufacturer??[]:undefined} updating={updating} onChange={manufacturer=>apply({manufacturer})}/>
       <Checklist label="Supplier" options={suppliers.map(supplier=>({value:supplier.id,label:supplier.name}))} selected={query.supplier} onChange={supplier=>apply({supplier})}/>
       <Checklist label="Price" options={priceOptions} selected={query.priceBands} onChange={priceBands=>apply({priceBands})}/>
     </div></details>
@@ -112,7 +134,7 @@ export function CatalogBrowser({category,suppliers,parts,replace,action}:{catego
       {optionsLoading?<p className="muted">Loading filter options…</p>:optionsError?<p className="issue" role="alert">{optionsError}</p>:
         Object.keys(filters).some(key=>options[key]?.length)?<div className="catalog-filters">
           {Object.entries(filters).map(([key,label])=><Checklist key={key} label={label} options={checklistOptions(options[key])}
-            selected={query.specs?.[key]} onChange={values=>apply({specs:{...query.specs,[key]:values}})}/>)}
+            selected={query.specs?.[key]} available={available?available[key]??[]:undefined} updating={updating} onChange={values=>apply({specs:{...query.specs,[key]:values}})}/>)}
         </div>:<p className="muted">No technical filter values are listed for this category.</p>}
     </details>}
     {error?<p className="issue" role="alert">{error}</p>:!result?<p className="muted" role="status">Loading products…</p>:<>

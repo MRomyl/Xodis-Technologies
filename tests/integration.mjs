@@ -55,6 +55,13 @@ try {
   const cpuPage=(await request('/catalog/search',{method:'POST',body:{category:'cpu',sort:'spec',specSort:'cores'}})).body
   assert.ok(cpuPage.total>=100)
   assert.equal(cpuPage.items.length,24)
+  const am5Filters=(await request('/catalog/filter-options',{method:'POST',body:{category:'cpu',specs:{socket:['AM5']}}})).body
+  assert.ok(am5Filters.manufacturer.includes('AMD'))
+  assert.ok(!am5Filters.manufacturer.includes('Intel'))
+  assert.ok(am5Filters.socket.includes('LGA1700'))
+  const intelFilters=(await request('/catalog/filter-options',{method:'POST',body:{category:'cpu',manufacturer:['Intel']}})).body
+  assert.ok(intelFilters.socket.includes('LGA1700'))
+  assert.ok(!intelFilters.socket.includes('AM5'))
   const ramFilters=(await request('/catalog/filter-options?category=ram')).body
   assert.deepEqual(ramFilters.memory,['DDR4','DDR5'])
   const checklist=(await request('/catalog/search',{method:'POST',body:{category:'ram',manufacturer:['Corsair','G.Skill'],

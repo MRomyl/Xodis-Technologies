@@ -42,17 +42,39 @@ export async function upsertComponent(db:pg.PoolClient,row:z.infer<typeof compon
 const multiSelect=<T extends z.ZodType>(value:T)=>z.union([value,z.array(value).max(250)])
 const selectedValues=<T>(input:T|T[]|undefined):T[]=>input===undefined?[]:Array.isArray(input)?input:[input]
 
-export async function catalogFilterOptions(category?:Category) {
+type AttributeFilters=Pick<BrowseInput,'category'|'manufacturer'|'specs'>
+
+function selectedAttributes({category,manufacturer,specs}:AttributeFilters) {
+  const fields=category?facets[category]??{}:{}
+  return Object.fromEntries(Object.entries({...specs,manufacturer}).flatMap(([key,value])=>{
+    if(key!=='manufacturer'&&!Object.hasOwn(fields,key)) return []
+    const selected=selectedValues(value).filter(Boolean).map(entry=>entry.toLowerCase())
+    return selected.length?[[key,selected]]:[]
+  })) as Record<string,string[]>
+}
+
+export async function catalogFilterOptions(input:AttributeFilters) {
+  const {category}=input
+  const filters=selectedAttributes(input)
   const keys=Object.keys(category?facets[category]??{}:{})
-  const {rows}=await pool.query<{key:string;value:string}>(`WITH products AS (
-    SELECT manufacturer,specs FROM components WHERE enabled AND ($1::text IS NULL OR category=$1)
-  ) SELECT DISTINCT key, value FROM (
-    SELECT 'manufacturer' AS key, manufacturer AS value FROM products
+  const {rows}=await pool.query<{key:string;value:string}>(`WITH selections AS (
+    SELECT key, ARRAY(SELECT jsonb_array_elements_text(value)) AS values
+    FROM jsonb_each($3::jsonb)
+  ) SELECT DISTINCT option.key,option.value
+  FROM components c
+  CROSS JOIN LATERAL (
+    SELECT 'manufacturer' AS key,c.manufacturer AS value
     UNION ALL
-    SELECT spec.key, spec.value #>> '{}' FROM products
-    CROSS JOIN LATERAL jsonb_each(specs) spec
+    SELECT spec.key,spec.value #>> '{}' FROM jsonb_each(c.specs) spec
     WHERE spec.key=ANY($2::text[]) AND jsonb_typeof(spec.value) IN ('string','number','boolean')
-  ) options WHERE length(trim(value)) BETWEEN 1 AND CASE WHEN key='manufacturer' THEN 160 ELSE 100 END`,[category??null,keys])
+  ) option
+  WHERE c.enabled AND ($1::text IS NULL OR c.category=$1)
+    AND length(trim(option.value)) BETWEEN 1 AND CASE WHEN option.key='manufacturer' THEN 160 ELSE 100 END
+    AND NOT EXISTS (
+      SELECT 1 FROM selections selection
+      WHERE selection.key<>option.key
+        AND (lower(CASE WHEN selection.key='manufacturer' THEN c.manufacturer ELSE c.specs->>selection.key END)=ANY(selection.values)) IS NOT TRUE
+    )`,[category??null,keys,JSON.stringify(filters)])
   const collator=new Intl.Collator('en',{numeric:true,sensitivity:'base'})
   const values=new Map<string,Map<string,string>>()
   for(const row of rows) {
@@ -84,11 +106,9 @@ export async function browseCatalog(input:z.output<typeof browseInput>,demo:bool
     (SELECT string_agg(quote_literal(term)||':*',' & ')
      FROM unnest(tsvector_to_array(to_tsvector('simple',${param(input.q)}))) term))`)
   if(input.category) where.push('c.category='+param(input.category))
-  const manufacturers=selectedValues(input.manufacturer)
-  if(manufacturers.length) where.push('lower(c.manufacturer)=ANY('+param(manufacturers.map(value=>value.toLowerCase()))+'::text[])')
-  for(const [key,value] of Object.entries(input.specs)) {
-    const selected=selectedValues(value).filter(Boolean)
-    if(Object.hasOwn(allowed,key)&&selected.length) where.push(`lower(c.specs->>${param(key)})=ANY(${param(selected.map(entry=>entry.toLowerCase()))}::text[])`)
+  for(const [key,selected] of Object.entries(selectedAttributes(input))) {
+    const field=key==='manufacturer'?'c.manufacturer':`c.specs->>${param(key)}`
+    where.push(`lower(${field})=ANY(${param(selected)}::text[])`)
   }
   const offerWhere=["o.component_id=c.id","($1 OR o.source<>'demo')","(o.source<>'authorized' OR o.observed_at>=now()-s.interval_minutes*interval '2 minutes')","(o.supplier_id<>'micro-center' OR o.location=(SELECT micro_center_location FROM store_settings))"]
   const suppliers=selectedValues(input.supplier)

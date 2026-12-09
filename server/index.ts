@@ -156,7 +156,11 @@ app.get('/api/catalog',async (req,res)=>{
 const catalogCache=new Map<string,{expires:number;result:Awaited<ReturnType<typeof browseCatalog>>}>()
 app.get('/api/catalog/filter-options',async(req,res)=>{
   const category=componentInput.shape.category.optional().parse(req.query.category)
-  res.set('Cache-Control','public, max-age=30').json(await catalogFilterOptions(category))
+  res.set('Cache-Control','public, max-age=30').json(await catalogFilterOptions({category}))
+})
+app.post('/api/catalog/filter-options',async(req,res)=>{
+  const input=browseInput.parse(req.body)
+  res.json(await catalogFilterOptions(input))
 })
 app.post('/api/catalog/search',async (req,res)=>{
   const input=browseInput.parse(req.body)
