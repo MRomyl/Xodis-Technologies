@@ -1,20 +1,21 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ArrowDown, ArrowRight, Box, Check, CircuitBoard, Cpu, Download, Fan, HardDrive, Layers, Menu, Microchip, Minus, Monitor, Moon, Plus, Power, Search, ShieldCheck, ShoppingBag, Sun, UserRound, Wrench, X, Zap } from 'lucide-react'
-import { categories, presets, stages, type Category, type Component, type Offer, type Selection } from '../server/catalog.js'
-import { compatibility, type Quote } from '../server/pricing.js'
+import { ArrowDown, ArrowRight, Box, Check, CircuitBoard, Cpu, Download, Fan, HardDrive, Layers, Menu, Microchip, Minus, Monitor, Moon, Power, Search, ShieldCheck, ShoppingBag, Sun, UserRound, Wrench, X, Zap } from 'lucide-react'
+import { categories, presets, stages, type Category, type Component, type Selection } from '../server/catalog.js'
+import type { Quote } from '../server/pricing.js'
+import { CatalogBrowser,partImage } from './catalog-browser.js'
 import { Admin } from './admin.js'
 import { api, money, date, errorText } from './api.js'
 import './style.css'
 
 type Account = {id:string;email:string;role:'customer'|'admin'}
-type Catalog = { components:Component[];offers:Offer[];presets:typeof presets;demo:boolean;checkoutEnabled:boolean }
+type Catalog = { components:Component[];suppliers:{id:string;name:string}[];presets:typeof presets;demo:boolean;checkoutEnabled:boolean }
 type Saved = { id:string;name:string;shared:boolean;parts:Selection }
 type Order = { id:string;stage:number;total:number;created_at:string;events:{stage:number;created_at:string}[] }
 type View = 'home'|'builder'|'builds'|'components'|'repair'|'support'|'account'|'cart'|'admin'
-const icons = { cpu:Cpu,gpu:Microchip,motherboard:CircuitBoard,ram:Layers,nvme:HardDrive,sata:HardDrive,psu:Power,case:Box,air:Fan,aio:Fan,fan:Fan,os:Monitor }
-const builderCategories: Category[] = ['cpu','gpu','motherboard','ram','nvme','sata','case','psu','air','aio','fan','os']
-const repeatableCategories: Category[] = ['nvme','sata','fan','ram']
+const icons = { cpu:Cpu,gpu:Microchip,motherboard:CircuitBoard,ram:Layers,nvme:HardDrive,sata:HardDrive,psu:Power,case:Box,air:Fan,aio:Fan,fan:Fan,os:Monitor,thermal:Fan,accessory:Box,network:CircuitBoard,monitor:Monitor,peripheral:Box }
+const builderCategories: Category[] = ['cpu','gpu','motherboard','ram','nvme','sata','case','psu','air','aio','fan','os','thermal','accessory','network','monitor','peripheral']
+const repeatableCategories: Category[] = ['nvme','sata','fan','ram','thermal','accessory','network','monitor','peripheral']
 const landingCategories: Category[] = ['cpu','gpu','motherboard','ram']
 const views: View[] = ['home','builder','builds','components','repair','support','account','cart','admin']
 const currentView=()=> {
@@ -27,9 +28,6 @@ function localParts(key:string):Selection {
     if (!Array.isArray(items)) return []
     return items.filter(item=>item && typeof item.component_id==='string' && Number.isInteger(item.quantity) && item.quantity>=1 && item.quantity<=8)
   } catch { return [] }
-}
-function partImage(part:Component) {
-  return part.image_url??'/parts/'+part.category+'.webp'
 }
 function Logo() {
   return <span className="brand"><span className="logomark"><i/><i/></span><span>XODIS<small>TECHNOLOGIES</small></span></span>
@@ -64,7 +62,6 @@ function exportBuild(parts:Selection,name:string) {
 function App() {
   const [view,setView]=useState(currentView)
   const [filter,setFilter]=useState<Category|'all'>('all')
-  const [search,setSearch]=useState('')
   const [catalog,setCatalog]=useState<Catalog>()
   const [loading,setLoading]=useState(true)
   const [loadError,setLoadError]=useState('')
@@ -73,7 +70,6 @@ function App() {
   const [cart,setCart]=useState(()=>localParts('xodis_cart'))
   const [saved,setSaved]=useState<Saved>()
   const [picker,setPicker]=useState<{category:Category;original?:Selection[number]}|null>(null)
-  const [compatibilityFilter,setCompatibilityFilter]=useState(true)
   const [quote,setQuote]=useState<Quote>()
   const [quoteError,setQuoteError]=useState('')
   const [discount,setDiscount]=useState('')
@@ -88,7 +84,16 @@ function App() {
   const [orderId,setOrderId]=useState('')
   const activeParts=view==='cart'?cart:parts
   const activeOrder=orders.find(order=>order.id===orderId)
-  const reloadCatalog=()=>api<Catalog>('/catalog').then(setCatalog)
+  const selectedIds=[...new Set([...parts,...cart].map(item=>item.component_id))].sort().join(',')
+  const reloadCatalog=()=>api<Catalog>('/catalog?ids='+encodeURIComponent(selectedIds)).then(setCatalog)
+  useEffect(()=>{
+    if(!selectedIds) return
+    let active=true
+    void api<Catalog>('/catalog?ids='+encodeURIComponent(selectedIds)).then(result=>{
+      if(active) setCatalog(previous=>previous?{...result,components:[...previous.components.filter(part=>!result.components.some(entry=>entry.id===part.id)),...result.components]}:result)
+    }).catch(error=>{if(active)setNotice(errorText(error))})
+    return ()=>{active=false}
+  },[selectedIds])
   function load() {
     setLoading(true);setLoadError('')
     Promise.all([reloadCatalog(),api<Account|null>('/account').then(setAccount)]).catch(error=>setLoadError(errorText(error))).finally(()=>setLoading(false))
@@ -121,8 +126,12 @@ function App() {
     if(view!=='account'||!account) return
     void Promise.all([api<Saved[]>('/builds').then(setBuilds),api<Order[]>('/orders').then(setOrders)]).catch(error=>setNotice(errorText(error)))
   },[view,account])
-  function browse(category:Category|'all'='all') {setFilter(category);setSearch('');navigate('components')}
+  function browse(category:Category|'all'='all') {setFilter(category);navigate('components')}
+  function remember(part:Component) {
+    setCatalog(previous=>previous&&{...previous,components:[...previous.components.filter(item=>item.id!==part.id),part]})
+  }
   function add(part:Component) {
+    remember(part)
     setParts(previous=>{
       const repeatable=repeatableCategories.includes(part.category)
       const existing=previous.find(item=>item.component_id===part.id)
@@ -148,7 +157,7 @@ function App() {
     event.preventDefault()
     const data=new FormData(event.currentTarget)
     void run(async()=>{
-      const result=await api<Saved>('/builds','POST',{id:saved?.id,name:data.get('name'),shared:data.has('shared'),parts})
+      const result=await api<Saved>('/builds','POST',{id:(event.nativeEvent as SubmitEvent).submitter?.getAttribute('value')==='duplicate'?undefined:saved?.id,name:data.get('name'),shared:data.has('shared'),parts})
       setSaved(result);setNotice('Build saved.')
     })
   }
@@ -176,19 +185,6 @@ function App() {
       form.reset();setNotice(view==='repair'?'Repair request received. Your time is pending confirmation.':'Support request received.')
     })
   }
-  function offerFor(id:string,quantity=1) {
-    return catalog?.offers.filter(offer=>offer.component_id===id&&offer.stock>=quantity)
-      .sort((a,b)=>Number(a.source==='demo')-Number(b.source==='demo') || a.price+a.shipping-b.price-b.shipping)[0]
-  }
-  function alternatives(line:Quote['lines'][number]) {
-    if (!quote || !catalog) return []
-    const rest=quote.lines.filter(item=>item.id!==line.id)
-    return catalog.components.filter(part=>part.category===line.category && part.id!==line.id &&
-      catalog.offers.some(offer=>offer.component_id===part.id && offer.stock>=line.quantity) &&
-      (rest.find(item=>item.id===part.id)?.quantity??0)+line.quantity<=8 &&
-      compatibility([...rest.filter(item=>item.id!==part.id),{...part,quantity:(rest.find(item=>item.id===part.id)?.quantity??0)+line.quantity}]).critical.every(message=>quote.validation.critical.includes(message))
-    ).sort((a,b)=>(offerFor(a.id)?.price??0)-(offerFor(b.id)?.price??0)).slice(0,3)
-  }
   function replacePart(original:string,replacement:string) {
     const update=(previous:Selection)=>{
       const item=previous.find(entry=>entry.component_id===original)
@@ -202,41 +198,6 @@ function App() {
     if (view==='cart') setCart(update)
     else setParts(update)
   }
-  function componentCard(part:Component,action?:ReactNode,quantity=1) {
-    const offer=offerFor(part.id,quantity)
-    return <article className="product" key={part.id}>
-      <div className="product-art"><img src={partImage(part)} alt={part.image_url?part.name:categories[part.category]+' illustration'} loading="lazy"/></div>
-      <div className="product-body"><span className="overline">{part.manufacturer} / {categories[part.category]}</span><h3>{part.name}</h3>
-        <small>{part.image_url?part.image_credit:categories[part.category]+' illustration'}</small>
-        <p>{part.description}</p><details><summary>Specifications</summary><dl>{Object.entries(part.specs).map(([key,value])=><div key={key}><dt>{key}</dt><dd>{typeof value==='object'?JSON.stringify(value):String(value)}</dd></div>)}<div><dt>SKU</dt><dd>{part.sku}</dd></div>{part.warranty&&<div><dt>Warranty</dt><dd>{part.warranty}</dd></div>}</dl></details>
-        {offer?<><strong>{money(offer.price)} {offer.original_price!==null&&offer.original_price>offer.price&&<small><s>{money(offer.original_price)}</s> · {Math.round((1-offer.price/offer.original_price)*100)}% off</small>}</strong>
-          <small className="offer">{offer.supplier} · {offer.source==='demo'?'Demo price':offer.source==='manual'?'Manually recorded':'Supplier-reported'} · {date(offer.observed_at)} {offer.location&&' · '+offer.location}</small>
-          {offer.product_url&&<a className="text-link" href={offer.product_url} target="_blank" rel="noreferrer">Supplier listing</a>}</>:<small className="offer">No available offer</small>}
-      </div>
-      {action ?? <button className="button secondary small" onClick={()=>add(part)}><Plus size={15}/> Add to build</button>}
-    </article>
-  }
-  const pickerParts=(catalog?.components??[]).flatMap(part=>parts
-    .filter(item=>item.component_id===part.id)
-    .map(item=>({...part,quantity:item.quantity})))
-  const pickerOptions=picker ? (catalog?.components ?? []).flatMap(part=>{
-    if(part.category!==picker.category||part.id===picker.original?.component_id) return []
-    const existing=pickerParts.find(item=>item.id===part.id)?.quantity??0
-    const quantity=existing+(picker.original?.quantity??1)
-    if(!offerFor(part.id,quantity)) return []
-    if(compatibilityFilter) {
-      const rest=pickerParts.filter(item=>item.id!==part.id&&item.id!==picker.original?.component_id&&
-        !(part.category==='air'&&item.category==='aio')&&!(part.category==='aio'&&item.category==='air'))
-      const baseline=compatibility(rest).critical
-      const categoryContext=rest.filter(item=>item.category!==part.category)
-      const candidate={...part,quantity}
-      const newConflicts=compatibility([...rest,candidate]).critical.some(issue=>!baseline.includes(issue))
-      const categoryBaseline=compatibility(categoryContext).critical
-      const candidateConflicts=compatibility([...categoryContext,candidate]).critical.some(issue=>!categoryBaseline.includes(issue))
-      if(newConflicts||candidateConflicts) return []
-    }
-    return [{part,quantity}]
-  }) : []
   const title={home:'',builder:'PC configurator',builds:'Prebuilt PCs',components:'Components',repair:'PC repair',support:'Customer support',account:'Your account',cart:'Shopping cart',admin:'Administration'}
   const nav:[View,string][]=[['builder','PC Builder'],['builds','Prebuilt PCs'],['components','Components'],['repair','Repair Services']]
   return <>
@@ -265,7 +226,8 @@ function App() {
       <section className="wrap home-section end"><div className="repair-banner"><div><span className="overline">SERVICE &amp; SUPPORT</span><h2>Get your PC back in shape.</h2><p>Request diagnostics, a repair or a hardware upgrade.</p></div><button className="button secondary" onClick={()=>navigate('repair')}>Request a repair <ArrowRight size={16}/></button></div></section>
     </main>:<main className="wrap page"><div className="page-heading"><div className="overline">XODIS TECHNOLOGIES</div><h1>{title[view]}</h1></div>
       {notice&&<p className="notice" role="status">{notice}</p>}
-      {view==='components'&&<><div className="toolbar"><label><Search size={18}/><input aria-label="Search components" type="search" value={search} placeholder="Search components" onChange={e=>setSearch(e.target.value)}/></label><select aria-label="Component category" value={filter} onChange={e=>setFilter(e.target.value as Category|'all')}><option value="all">All categories</option>{builderCategories.map(key=><option key={key} value={key}>{categories[key]}</option>)}</select></div><div className="product-grid">{catalog?.components.filter(part=>(filter==='all'||part.category===filter)&&[part.name,part.manufacturer,part.sku].join(' ').toLowerCase().includes(search.trim().toLowerCase())).map(part=>componentCard(part))}</div>{!catalog?.components.some(part=>(filter==='all'||part.category===filter)&&[part.name,part.manufacturer,part.sku].join(' ').toLowerCase().includes(search.trim().toLowerCase()))&&<Empty>No components match your search.</Empty>}</>}
+      {view==='components'&&<CatalogBrowser key={filter} category={filter==='all'?undefined:filter} suppliers={catalog?.suppliers??[]} action={item=>
+        <button className="button secondary small" onClick={()=>add(item)}>Add to Build</button>}/>}
       {view==='builds'&&<><p className="lead">Start with a complete configuration and customize any component.</p><div className="preset-grid">{catalog?.presets.map(preset=><article className="panel preset" key={preset.name}><div className="preset-art" aria-hidden="true"></div><span className="overline">{preset.kind}</span><h2>{preset.name}</h2><p>{preset.description}</p><button className="button primary" onClick={()=>{setParts(preset.ids.map(component_id=>({component_id,quantity:1})));setSaved(undefined);navigate('builder')}}>Configure {preset.name} <ArrowRight size={16}/></button></article>)}</div>{!catalog?.presets.length&&<Empty>No prebuilt configurations are available.</Empty>}</>}
       {(view==='builder'||view==='cart')&&<div className="split"><div>
         {view==='builder'?<><p className="lead">Choose your parts. Compatibility and price update as you go.</p>{builderCategories.map(key=>{
@@ -278,23 +240,28 @@ function App() {
                 aria-label={'Choose '+categories[key].toLowerCase()} aria-haspopup="dialog" onClick={()=>setPicker({category:key})}>Choose</button>}
             </div>
             {selected.map(({part,item})=><div className="build-selection" key={part.id}>
-              <img src={partImage(part)} alt="" loading="lazy"/><span>{part.name}{item.quantity>1&&' × '+item.quantity}</span>
+              {partImage(part)&&<img src={partImage(part)} alt="" loading="lazy"/>}<span>{part.name}{item.quantity>1&&' × '+item.quantity}</span>
               <button className="button secondary small" aria-haspopup="dialog" aria-label={'Replace '+part.name}
                 onClick={()=>setPicker({category:key,original:item})}>Replace</button>
               <button className="icon" aria-label={'Remove one '+part.name} onClick={()=>remove(part.id)}><Minus size={16}/></button>
             </div>)}
           </section>
         })}<div className="actions builder-tools">{parts.length>0&&<button className="button secondary" onClick={()=>exportBuild(parts,saved?.name??'Custom PC')}><Download size={17}/> Export build</button>}</div>
-          {parts.length>0&&(account?<form className="panel save-form" key={saved?.id??'new'} onSubmit={save}><h2>Save configuration</h2><label>Build name<input name="name" maxLength={160} required defaultValue={saved?.name ?? 'My Xodis build'}/></label><label className="checkbox"><input type="checkbox" name="shared" defaultChecked={saved?.shared}/> Create a public share link</label><button className="button secondary" disabled={busy}>Save build</button>{saved?.shared&&<label>Share link<input readOnly value={location.origin+'/builder?share='+saved.id} onFocus={e=>e.currentTarget.select()}/></label>}</form>:<button className="text-link" onClick={()=>navigate('account')}>Sign in to save and share your build <ArrowRight size={16}/></button>)}
+          {parts.length>0&&(account?<form className="panel save-form" key={saved?.id??'new'} onSubmit={save}><h2>Save configuration</h2><label>Build name<input name="name" maxLength={160} required defaultValue={saved?.name ?? 'My Xodis build'}/></label><label className="checkbox"><input type="checkbox" name="shared" defaultChecked={saved?.shared}/> Create a public share link</label><div className="actions"><button className="button secondary" disabled={busy}>Save build</button>{saved&&<button className="button secondary" value="duplicate" disabled={busy}>Save as a copy</button>}</div>{saved?.shared&&<label>Share link<input readOnly value={location.origin+'/builder?share='+saved.id} onFocus={e=>e.currentTarget.select()}/></label>}</form>:<button className="text-link" onClick={()=>navigate('account')}>Sign in to save and share your build <ArrowRight size={16}/></button>)}
         </>:cart.length?<>{cart.map(item=>{const part=catalog?.components.find(p=>p.id===item.component_id);return <div className="panel cart-row" key={item.component_id}><div><h3>{part?.name ?? item.component_id}</h3><small>Quantity {item.quantity}</small></div><button className="icon" aria-label={'Remove one '+(part?.name??item.component_id)} onClick={()=>remove(item.component_id)}><Minus size={19}/></button></div>})}<button className="text-link" onClick={()=>{setParts(cart);setSaved(undefined);navigate('builder')}}>Edit configuration <ArrowRight size={16}/></button></>:<Empty><p>Your cart is empty.</p><button className="button primary" onClick={()=>navigate('builder')}>Build a PC <ArrowRight size={16}/></button></Empty>}
-      </div><aside className="panel summary"><h2>{view==='cart'?'Order summary':'Build summary'}</h2>
+      </div><aside id="build-summary" className="panel summary"><h2>{view==='cart'?'Order summary':'Build summary'}</h2>
         {quoteError?<p className="notice">{quoteError}</p>:quote?<><div className="power"><Zap size={17}/> {quote.validation.watts} W estimated <span>·</span> {quote.validation.recommended} W PSU suggested</div>
-          <dl className="totals"><div><dt>Components</dt><dd>{money(quote.merchandise-quote.licensing)}</dd></div>{quote.licensing>0&&<div><dt>OS license</dt><dd>{money(quote.licensing)}</dd></div>}<div><dt>Assembly</dt><dd>{money(quote.assembly)}</dd></div><div><dt>Shipping</dt><dd>{money(quote.shipping)}</dd></div><div><dt>Tax estimate</dt><dd>{money(quote.tax)}</dd></div>{quote.discount>0&&<div><dt>Discount</dt><dd>−{money(quote.discount)}</dd></div>}<div className="total"><dt>Estimated total</dt><dd>{money(quote.total)}</dd></div></dl>
+          {quote.lines.length>0&&<ul className="summary-parts">{quote.lines.map(line=><li key={line.id}><span>{line.name} × {line.quantity}</span><strong>{line.offer?money(line.amount):'Unpriced'}</strong></li>)}</ul>}
+          <dl className="totals"><div><dt>{quote.available?'Component cost':'Priced components'}</dt><dd>{money(quote.merchandise-quote.markup)}</dd></div><div><dt>Business markup</dt><dd>{money(quote.markup)}</dd></div><div><dt>Assembly</dt><dd>{money(quote.assembly)}</dd></div><div><dt>Shipping</dt><dd>{money(quote.shipping)}</dd></div><div><dt>Tax estimate</dt><dd>{money(quote.tax)}</dd></div>{quote.discount>0&&<div><dt>Discount</dt><dd>−{money(quote.discount)}</dd></div>}<div className="total"><dt>Estimated total</dt><dd>{money(quote.total)}</dd></div></dl>
           {quote.validation.missing.length>0&&<p className="muted">Still needed: {quote.validation.missing.map(key=>categories[key]).join(', ')}.</p>}
           {quote.validation.critical.map(message=><p className="issue" key={message}>{message}</p>)}
+          {quote.validation.unknown?.map(message=><p className="warning" key={message}>{message}</p>)}
           {quote.validation.warnings.map(message=><p className="warning" key={message}>{message}</p>)}
           {quote.lines.length>0&&<details className="quote-sources"><summary>Price sources</summary>{quote.lines.filter(line=>line.offer).map(line=><p className="muted" key={line.id}>{line.name} · {line.offer!.supplier} · {line.offer!.source==='demo'?'Demo':line.offer!.source==='manual'?'Manually recorded':'Supplier-reported'} · {date(line.offer!.observed_at)}</p>)}</details>}
-          {quote.lines.filter(line=>!line.offer).map(line=><div className="issue" key={line.id}><strong>{line.name} is unavailable.</strong>{alternatives(line).map(part=><button className="text-link alternative" key={part.id} onClick={()=>replacePart(line.id,part.id)}>Replace with {part.name} <ArrowRight size={14}/></button>)}<button className="text-link alternative" onClick={()=>browse(line.category)}>Browse {categories[line.category].toLowerCase()} options</button></div>)}
+          {quote.lines.filter(line=>!line.offer||line.enabled===false).map(line=><div className="issue" key={line.id}><strong>{line.name} is unavailable.</strong><button className="text-link alternative" onClick={()=>{
+            if(view==='cart'){setParts(cart);setSaved(undefined);navigate('builder')}
+            setPicker({category:line.category,original:{component_id:line.id,quantity:line.quantity}})
+          }}>Find a replacement</button></div>)}
           {quote.checkout&&<p className="success"><Check size={16}/> Configuration passed compatibility and stock checks.</p>}
           {quote.available&&!quote.sufficientMargin&&!quote.validation.missing.length&&<p className="issue">Current pricing cannot support this order.</p>}
         </>:<p className="muted">Calculating estimate…</p>}
@@ -311,22 +278,23 @@ function App() {
           {activeOrder&&<ol className="timeline">{stages.map((stage,index)=><li className={index<=activeOrder.stage?'done':''} key={stage}>{stage}{activeOrder.events.find(event=>event.stage===index)&&<small>{date(activeOrder.events.find(event=>event.stage===index)!.created_at)}</small>}</li>)}</ol>}
         </section><section className="panel"><h2>Saved builds</h2>{builds.length?builds.map(build=><button className="list-row" key={build.id} onClick={()=>void run(async()=>{const result=await api<Saved>('/builds/'+build.id);setSaved(result);setParts(result.parts);navigate('builder')})}>{build.name}<ArrowRight size={15}/></button>):<p className="muted">No saved builds yet.</p>}</section></div>
       </>)}
-      {view==='admin'&&(account?.role==='admin'?<Admin components={catalog?.components??[]} onCatalogChange={reloadCatalog}/>:<Empty><p>Administrator sign-in required.</p><button className="button secondary" onClick={()=>navigate('account')}>Go to account</button></Empty>)}
+      {view==='admin'&&(account?.role==='admin'?<Admin onCatalogChange={reloadCatalog}/>:<Empty><p>Administrator sign-in required.</p><button className="button secondary" onClick={()=>navigate('account')}>Go to account</button></Empty>)}
     </main>}
+    {view==='builder'&&quote&&parts.length>0&&<a className="mobile-build-total" href="#build-summary">
+      <span>Build summary · {parts.length} {parts.length===1?'part':'parts'}</span><strong>{money(quote.total)}</strong>
+    </a>}
     {view==='builder'&&picker&&<PartPicker title={(picker.original?'Replace ':'Choose ')+categories[picker.category].toLowerCase()} onClose={()=>setPicker(null)}>
-      <div className="parts-filter"><label className="checkbox"><input type="checkbox" checked={compatibilityFilter}
-        onChange={event=>setCompatibilityFilter(event.target.checked)}/> Show compatible parts only</label>
-        <small>{compatibilityFilter?'Filtered against your selected hardware.':'Showing all available parts. Checkout still checks compatibility.'}</small>
-      </div>
-      {pickerOptions.length?<div className="product-grid">{pickerOptions.map(({part,quantity})=>componentCard(part,
-        <button className="button secondary small" disabled={quantity>8}
-          aria-label={(picker.original?'Replace with ':'Choose ')+part.name}
+      <CatalogBrowser category={picker.category} suppliers={catalog?.suppliers??[]} parts={parts} replace={picker.original?.component_id} action={item=>{
+        const count=(parts.find(part=>part.component_id===item.id)?.quantity??0)+(picker.original?.quantity??1)
+        if(item.id===picker.original?.component_id) return <small>Selected part</small>
+        return <button className="button secondary small" disabled={count>8}
+          aria-label={(picker.original?'Replace with ':'Choose ')+item.name}
           onClick={event=>{
             event.currentTarget.closest('dialog')?.close()
-            if(picker.original) replacePart(picker.original.component_id,part.id)
-            else add(part)
-          }}>{quantity>8?'Quantity limit':picker.original?'Replace with this part':'Choose this part'}</button>,
-        quantity))}</div>:<Empty>{compatibilityFilter?'No compatible parts are available. Turn off the compatibility filter to see all options.':'No parts are currently available in this category.'}</Empty>}
+            if(picker.original){remember(item);replacePart(picker.original.component_id,item.id)}
+            else add(item)
+          }}>{count>8?'Quantity limit':picker.original?'Replace with this part':'Add to Build'}</button>
+      }}/>
     </PartPicker>}
     <footer><div className="wrap footer-inner"><Logo/><small>© {new Date().getFullYear()} Xodis Technologies</small><button className="text-link" onClick={()=>navigate('support')}>Contact support <ArrowRight size={15}/></button><button className="icon" aria-label="Scroll to top" onClick={()=>window.scrollTo({top:0,behavior:'smooth'})}><ArrowDown className="up" size={19}/></button></div></footer>
   </>

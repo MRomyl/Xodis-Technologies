@@ -5,7 +5,8 @@ Requests and responses are JSON unless specified. Errors have an `error` string.
 | Method and path | Input and behavior |
 | --- | --- |
 | GET `/api/health` | Checks database readiness. |
-| GET `/api/catalog` | Components, public offer observations, categories, presets and checkout availability. |
+| GET `/api/catalog` | Categories, suppliers, presets, checkout availability, and component records for optional comma-separated `ids`. |
+| POST `/api/catalog/search` | Paginated full-text and faceted search with an optional build for fit checks. |
 | POST `/api/quote` | `{parts:[{component_id,quantity}],code?}`. Returns estimates, component availability, warnings and purchase eligibility. |
 | GET `/api/account` | Current account or null. |
 | POST `/api/register`, `/api/login` | `{email,password}`. Sets session cookie. |
@@ -19,8 +20,14 @@ Requests and responses are JSON unless specified. Errors have an `error` string.
 | GET `/api/orders` | Customer order history and timeline. |
 | GET `/api/admin` | Dashboard snapshots and test analytics. |
 | PUT `/api/admin/settings` | `markup_bps`, `assembly`, `shipping`, `tax_bps`, `minimum_margin_bps`, `micro_center_location`. |
-| PUT `/api/admin/components` | Upsert catalog component identity, category, specs and optional licensed image. |
-| PUT `/api/admin/offers` | Import up to 100 manual observations. Each requires `component_id`, `supplier_id`, `sku`, `price`, `stock`. Optional `original_price`, `shipping`, `product_url`, `location`. Micro Center requires location. |
+| PUT `/api/admin/components` | Upsert a component, a JSON array, or `{csv}`. |
+| PATCH `/api/admin/components/:id` | `{enabled}` toggles storefront visibility. |
+| GET `/api/admin/components` | Search and page through management records. |
+| GET `/api/admin/catalog-stats` | Total, enabled and sourced products by category. |
+| PUT `/api/admin/offer-price/:id` | Set `{price}` in cents, or null to clear the override. |
+| POST `/api/admin/suppliers/:id/sync` | Refresh a configured authorized feed. |
+| GET `/api/admin/supplier-runs` | Recent synchronization activity and enabled feeds. |
+| PUT `/api/admin/offers` | Import up to 100 manual observations from JSON or `{csv}`. Each requires `component_id`, `supplier_id`, `sku`, `price`, `stock`. Optional `original_price`, `shipping`, `product_url`, `location`. Micro Center requires location. |
 | PUT `/api/admin/suppliers/:id` | `{interval_minutes}`, between 5 and 1440. |
 | GET `/api/admin/history/:id` | Recent observations for a component ID. |
 | PUT `/api/admin/discounts` | `{code,bps,active}`. |
