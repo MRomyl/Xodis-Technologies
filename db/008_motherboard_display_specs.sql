@@ -1,0 +1,2 @@
+UPDATE components SET specs=specs||'{"displayOutputs":true,"sata":4}',source_url='https://www.msi.com/Motherboard/PRO-B660M-A-DDR4/Specification',source_name='MSI motherboard specifications' WHERE id='b660';
+UPDATE components SET specs=specs||'{"displayOutputs":true,"maxRam":256}',source_url='https://www.msi.com/Motherboard/PRO-B650-P-WIFI/Specification',source_name='MSI motherboard specifications' WHERE id='b650';

@@ -1,0 +1,2 @@
+UPDATE components SET specs=specs||'{"memoryBandwidth":432,"recommendedPsu":700}',source_url='https://www.amd.com/en/products/graphics/desktops/radeon/7000-series/amd-radeon-rx-7700-xt.html',source_name='AMD graphics specifications' WHERE id='r7700xt';
+UPDATE components SET specs=specs||'{"memoryBandwidth":288,"recommendedPsu":600}',source_url='https://www.amd.com/en/products/graphics/desktops/radeon/7000-series/amd-radeon-rx-7600-xt.html',source_name='AMD graphics specifications' WHERE id='r7600xt';

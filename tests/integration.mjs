@@ -90,19 +90,37 @@ try {
   const {body:shared}=await request('/builds/'+build.id)
   assert.equal(shared.name,'Revised build')
   assert.equal(shared.parts.length,parts.length)
-  const {body:repair}=await request('/service',{method:'POST',status:201,body:{kind:'repair',email,message:'PC powers on but the display stays blank.',preferred_at:new Date(Date.now()+86400000).toISOString()}})
+  const {body:repair}=await request('/service',{method:'POST',cookie,status:201,body:{kind:'repair',email,message:'PC powers on but the display stays blank.',preferred_at:new Date(Date.now()+86400000).toISOString()}})
   await request('/checkout',{method:'POST',cookie,status:processUnderTest?409:503,body:{parts,requestId:randomUUID(),expectedTotal:1}})
   const {cookie:admin}=await request('/login',{method:'POST',body:{email:process.env.ADMIN_EMAIL,password:process.env.ADMIN_PASSWORD}})
   assert.ok(admin)
   const {body:dashboard}=await request('/admin',{cookie:admin})
   assert.ok(dashboard.services.some(item=>item.id===repair.id))
-  await request('/admin/service/'+repair.id,{method:'PUT',cookie:admin,status:204,body:{status:'confirmed'}})
+  await request('/admin/service/'+repair.id,{method:'PUT',cookie:admin,status:204,body:{status:'confirmed',note:'Diagnostic appointment confirmed.'}})
+  const service=(await request('/service-history',{cookie})).body
+  assert.ok(service.tickets.find(item=>item.id===repair.id).events.some(event=>event.note==='Diagnostic appointment confirmed.'))
   const sku='TEST-'+randomUUID()
   const manual={supplier_id:'micro-center',component_id:'r7600',sku,location:'Smoke Test Store',price:19900,stock:3}
   await request('/admin/offers',{method:'PUT',cookie:admin,status:204,body:[manual]})
   await request('/admin/offers',{method:'PUT',cookie:admin,status:204,body:[{...manual,price:18900,stock:0}]})
   const {body:history}=await request('/admin/history/r7600',{cookie:admin})
   assert.deepEqual(history.filter(row=>row.sku===sku).map(row=>[row.price,row.stock]),[[18900,0],[19900,3]])
+
+  const bundleId='fixture-'+randomUUID()
+  const location='Integration fixture '+bundleId
+  await request('/admin/settings',{method:'PUT',cookie:admin,body:{...dashboard.settings,micro_center_location:location}})
+  try {
+    const bundle={id:bundleId,label:'Integration test bundle',location,sku:bundleId,cpu_id:'r7600',motherboard_id:'b650',ram_id:'ddr5',
+      price:25001,stock:1,observed_at:new Date().toISOString(),product_url:'https://www.microcenter.com/site/content/bundle-and-save.aspx'}
+    await request('/admin/bundles',{method:'PUT',cookie:admin,body:bundle,status:204})
+    const bundled=(await request('/quote',{method:'POST',body:{parts,code:'XODIS5'}})).body
+    assert.equal(bundled.bundle.id,bundleId)
+    assert.ok(bundled.total<quote.total)
+    assert.equal(bundled.lines.filter(line=>line.offer?.bundle_label).reduce((sum,line)=>sum+line.offer.price,0),25001)
+    assert.ok((await request('/catalog')).body.bundles.some(item=>item.id===bundleId))
+  } finally {
+    await request('/admin/settings',{method:'PUT',cookie:admin,body:dashboard.settings})
+  }
 
   const bulkId='integration-'+randomUUID()
   const validCsv='id,category,manufacturer,model,sku,name,specs\n'+bulkId+',network,Xodis Test,'+bulkId+','+bulkId+',Integration Test NIC,"{""speed"":2500}"'
@@ -162,6 +180,16 @@ try {
       await request('/admin/orders/'+order.id+'/approve',{method:'POST',cookie:admin,status:204})
       await request('/admin/orders/'+order.id+'/approve',{method:'POST',cookie:admin,status:409})
       await request('/admin/orders/'+order.id+'/advance',{method:'POST',cookie:admin,status:204,body:{stage:1}})
+      await request('/admin/orders/'+order.id+'/warranty',{method:'POST',cookie:admin,status:204,
+        body:{coverage:'Integration fixture coverage',expires_on:'2032-01-01'}})
+      assert.ok((await request('/service-history',{cookie})).body.warranties.some(item=>item.order_id===order.id))
+      await request('/admin/orders/'+order.id+'/costs',{method:'PUT',cookie:admin,status:204,body:{procurement:90000,assembly:8000}})
+      const updatedOrder=(await request('/admin',{cookie:admin})).body.orders.find(item=>item.id===order.id)
+      assert.equal(updatedOrder.actual_procurement,90000)
+      assert.equal(updatedOrder.actual_assembly,8000)
+      const file=await fetch(origin+'/api/orders/'+order.id+'/invoice',{headers:{Cookie:cookie}})
+      assert.equal(file.headers.get('content-type'),'application/pdf')
+      assert.ok((await file.text()).startsWith('%PDF'))
       const {rows:[messages]}=await db.query('SELECT count(*)::int queued FROM mail_outbox WHERE recipient=$1',[email])
       assert.equal(messages.queued,2)
     } finally {await db.end()}

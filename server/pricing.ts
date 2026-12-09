@@ -1,4 +1,4 @@
-import type { Category, Offer, Part, Settings } from './catalog.js'
+import type { Category, Offer, Part, Settings, SupplierBundle } from './catalog.js'
 
 export function compatibility(parts: Part[]) {
   const critical: string[] = []
@@ -13,9 +13,18 @@ export function compatibility(parts: Part[]) {
   const list = (value: unknown) => Array.isArray(value) ? value : []
   const number = (value: unknown) => typeof value === 'number' ? value : 0
   const watts = 65 + number(cpu?.watts) + number(gpu?.watts) + count('fan') * 4 + (count('nvme') + count('sata')) * 8 + count('ram') * 8 + (aio ? 12 : 0)
-  const recommended = Math.max(450, Math.ceil(watts * 1.3 / 50) * 50)
+  const recommended = Math.max(450,number(gpu?.recommendedPsu),Math.ceil(watts * 1.3 / 50) * 50)
   const missing = (['cpu','motherboard','ram','psu','case'] as Category[]).filter(key => !get(key))
   if (!gpu && !cpu?.integratedGraphics) missing.push('gpu')
+  if(!gpu&&cpu?.integratedGraphics&&board) {
+    if(board.displayOutputs===false) critical.push('The selected motherboard has no documented integrated graphics output.')
+    else if(board.displayOutputs!==true) unknown.push('Motherboard display outputs must be confirmed when using integrated graphics.')
+    warnings.push('Integrated graphics selected. Check game and GPU-intensive application requirements.')
+  }
+  if(ram.length&&ram.every(part=>typeof part.specs.capacity==='number')&&ram.reduce((sum,part)=>sum+number(part.specs.capacity)*part.quantity,0)<16) {
+    warnings.push('Less than 16 GB of memory may limit multitasking or demanding applications.')
+  }
+  if(gpu&&number(gpu.vram)>0&&number(gpu.vram)<8) warnings.push('Less than 8 GB of video memory may limit high-resolution assets in some applications.')
   if (!cooler) missing.push('air')
   if (!get('nvme') && !get('sata')) missing.push('nvme')
   for (const key of ['cpu','motherboard','gpu','psu','case','air','aio','os'] as const) {
@@ -85,13 +94,35 @@ export function selectOffer(offers: Offer[], part: Part, location: string) {
       (a.price-b.price)*part.quantity+a.shipping-b.shipping || a.id.localeCompare(b.id))[0]
 }
 
-export function quote(parts: Part[], offers: Offer[], settings: Settings, discountBps = 0) {
+export function quote(parts: Part[], offers: Offer[], settings: Settings, discountBps = 0, bundles:SupplierBundle[] = []) {
   const validation = compatibility(parts)
   const lines = parts.map(part => {
     const offer = selectOffer(offers,part,settings.micro_center_location)
     const cost = offer ? offer.price * part.quantity + offer.shipping : 0
     return { ...part, offer, cost, amount: Math.ceil(cost * (1 + settings.markup_bps/10000)) }
   })
+  const bundle=bundles.filter(bundle=>bundle.stock>0&&bundle.location===settings.micro_center_location&&
+    [bundle.cpu_id,bundle.motherboard_id,bundle.ram_id].every(id=>lines.some(line=>line.id===id&&line.quantity===1)))
+    .sort((a,b)=>a.price-b.price||a.id.localeCompare(b.id))[0]
+  let appliedBundle:SupplierBundle|undefined
+  if(bundle) {
+    const bundled=lines.filter(line=>[bundle.cpu_id,bundle.motherboard_id,bundle.ram_id].includes(line.id))
+    const individualCost=bundled.reduce((sum,line)=>sum+line.cost,0)
+    if(bundled.some(line=>!line.offer)||bundle.price<individualCost) {
+      let allocated=0
+      for(const [index,line] of bundled.entries()) {
+        const portion=index===bundled.length-1?bundle.price-allocated:
+          Math.floor(bundle.price*(individualCost&&bundled.every(item=>item.offer)?line.cost/individualCost:1/bundled.length))
+        allocated+=portion
+        line.offer={ id:'bundle-'+bundle.id,component_id:line.id,supplier_id:'micro-center',supplier:'Micro Center',
+          sku:bundle.sku,location:bundle.location,price:portion,shipping:0,original_price:null,stock:bundle.stock,
+          source:bundle.source,observed_at:bundle.observed_at,product_url:bundle.product_url,ships:false,bundle_label:bundle.label }
+        line.cost=portion
+        line.amount=Math.ceil(portion*(1+settings.markup_bps/10000))
+      }
+      appliedBundle=bundle
+    }
+  }
   const available = lines.every(line => line.offer&&line.enabled!==false)
   const procurement = lines.reduce((total,line) => total+line.cost,0)
   const merchandise = lines.reduce((total,line) => total+line.amount,0)
@@ -103,9 +134,10 @@ export function quote(parts: Part[], offers: Offer[], settings: Settings, discou
   const tax = Math.round(subtotal*settings.tax_bps/10000)
   const total = subtotal + tax
   const fee = total ? Math.ceil(total*0.029)+30 : 0
-  const profit = subtotal-procurement-shipping-fee
+  const assemblyCost=parts.length?(settings.assembly_cost??0):0
+  const profit = subtotal-procurement-shipping-fee-assemblyCost
   const sufficientMargin = subtotal > 0 && profit * 10000 >= subtotal * settings.minimum_margin_bps
   const checkout = available && sufficientMargin && !validation.missing.length && !validation.critical.length && !validation.unknown.length
-  return { lines, validation, procurement, merchandise, markup:merchandise-procurement, licensing, available, assembly, shipping, discount, tax, subtotal, total, fee, profit, sufficientMargin, checkout }
+  return { lines, validation, bundle:appliedBundle, assemblyCost, procurement, merchandise, markup:merchandise-procurement, licensing, available, assembly, shipping, discount, tax, subtotal, total, fee, profit, sufficientMargin, checkout }
 }
 export type Quote = ReturnType<typeof quote>

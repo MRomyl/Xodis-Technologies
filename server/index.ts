@@ -6,12 +6,15 @@ import { hash, verify } from 'argon2'
 import { z } from 'zod'
 import Stripe from 'stripe'
 import nodemailer from 'nodemailer'
+import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import type pg from 'pg'
 import { pool, transaction } from './db.js'
 import { categories, presets, stages, type Settings } from './catalog.js'
 import { browseCatalog,browseInput,catalogFilterOptions,componentInput,parseImport,upsertComponent } from './inventory.js'
-import { quote } from './pricing.js'
+import { compatibility, quote } from './pricing.js'
+import { budgetTiers,recommend,recommendationInput } from './recommendations.js'
+import { sendDocument } from './documents.js'
 import { configuredAdapters, recordObservation, refreshSupplier, startSupplierSync, syncSupplier } from './suppliers.js'
 
 const app = express()
@@ -19,6 +22,7 @@ const port = Number(process.env.PORT ?? 3000)
 const bindHost = process.env.BIND_HOST ?? '127.0.0.1'
 const production = process.env.NODE_ENV === 'production'
 const demo = process.env.DEMO_MODE !== 'false'
+const portfolio=demo&&process.env.PORTFOLIO_DEMO==='true'
 const adapters = configuredAdapters()
 const origin = new URL(process.env.PUBLIC_URL ?? 'http://localhost:5173').origin
 const stripeKey = process.env.STRIPE_SECRET_KEY
@@ -39,11 +43,11 @@ const selection = z.array(z.object({ component_id: componentId, quantity: z.numb
 const quoteInput = z.object({ parts: selection, code: z.string().trim().max(32).optional() })
 const credentials = z.object({ email, password: z.string().min(12).max(128) })
 const httpsUrl = z.url().refine(value=>new URL(value).protocol==='https:')
-const adminSettings = z.object({ markup_bps: rate, assembly: cents, shipping: cents, tax_bps: rate, minimum_margin_bps: rate, micro_center_location: z.string().trim().max(160) })
+const adminSettings = z.object({ markup_bps: rate, assembly: cents, assembly_cost:cents.optional(), shipping: cents, tax_bps: rate, minimum_margin_bps: rate, micro_center_location: z.string().trim().max(160) })
 const offerInput = z.object({ component_id: componentId, supplier_id: componentId, sku: text, location: z.string().trim().max(160).default(''),
   price: cents, original_price: cents.nullable().default(null), shipping: cents.default(0), stock: z.number().int().min(0).max(100000),
   product_url: httpsUrl.nullable().default(null), ships:z.boolean().nullable().default(null) })
-type Account = { id: string; email: string; role: 'customer'|'admin' }
+type Account = { id: string; email: string; role: 'customer'|'admin'|'demo-admin' }
 const cookieToken = (req: Request) => /(?:^|;\s*)xodis_session=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie ?? '')?.[1]
 async function account(req: Request): Promise<Account | null> {
   const token = cookieToken(req)
@@ -53,6 +57,7 @@ async function account(req: Request): Promise<Account | null> {
 }
 async function user(req: Request, admin = false) {
   const current = await account(req) ?? fail(401,'Sign in first.')
+  if(current.role==='demo-admin') fail(403,'The portfolio dashboard account is read only.')
   if (admin && current.role !== 'admin') fail(403,'Administrator access required.')
   return current
 }
@@ -70,18 +75,35 @@ async function audit(db: pg.Pool | pg.PoolClient, actor: string, action: string,
   await db.query('INSERT INTO audit_log(actor,action,record) VALUES($1,$2,$3)',[actor,action,record])
 }
 
+async function catalogOffers(db:pg.Pool|pg.PoolClient,ids:string[]|null,includeStale=false) {
+  return db.query(`SELECT o.*,s.name supplier,
+    ((o.source='authorized' AND o.observed_at<now()-s.interval_minutes*interval '2 minutes') OR
+      (o.source='manual' AND o.observed_at<now()-interval '7 days')) stale
+    FROM catalog_offers o JOIN suppliers s ON s.id=o.supplier_id
+    WHERE ($1::text[] IS NULL OR o.component_id=ANY($1)) AND ($2 OR o.source<>'demo')
+      AND (o.supplier_id<>'micro-center' OR o.location=(SELECT micro_center_location FROM store_settings))
+      AND ($3 OR ((o.source<>'authorized' OR o.observed_at>=now()-s.interval_minutes*interval '2 minutes')
+      AND (o.source<>'manual' OR o.observed_at>=now()-interval '7 days')))`,[ids,demo,includeStale])
+}
+async function availableBundles(db:pg.Pool|pg.PoolClient) {
+  const {rows}=await db.query(`SELECT * FROM supplier_bundles WHERE enabled AND stock>0 AND
+    location=(SELECT micro_center_location FROM store_settings) AND observed_at>=now()-interval '24 hours'
+      AND (SELECT COUNT(*) FROM components c WHERE c.enabled AND c.id IN (cpu_id,motherboard_id,ram_id))=3`)
+  return rows
+}
+
 async function makeQuote(input: z.infer<typeof quoteInput>, db: pg.Pool | pg.PoolClient = pool) {
   const ids = input.parts.map(part=>part.component_id)
   const { rows: components } = await db.query('SELECT * FROM components WHERE id=ANY($1::text[])',[ids])
   if (components.length !== ids.length) fail(400,'A selected component is no longer in the catalog.')
-  const { rows: offers } = await db.query(`SELECT o.*,s.name supplier FROM catalog_offers o JOIN suppliers s ON s.id=o.supplier_id
-    WHERE o.component_id=ANY($1::text[]) AND ($2 OR o.source<>'demo') AND (o.source<>'authorized' OR o.observed_at>=now()-s.interval_minutes*interval '2 minutes')`,[ids,demo])
-  const { rows: [settings] } = await db.query('SELECT * FROM store_settings')
+  const {rows:offers}=await catalogOffers(db,ids)
+  const {rows:[settings]}=await db.query('SELECT * FROM store_settings')
+  const bundles=await availableBundles(db)
   const code = input.code?.toUpperCase()
   const discount = code ? (await db.query('SELECT bps FROM discounts WHERE code=$1 AND active',[code])).rows[0]?.bps : 0
   if (code && discount === undefined) fail(400,'Discount code is invalid or inactive.')
   const parts = input.parts.map(item=>({ ...components.find(part=>part.id===item.component_id),quantity:item.quantity }))
-  return quote(parts,offers,settings,discount)
+  return quote(parts,offers,settings,discount,bundles)
 }
 
 app.disable('x-powered-by')
@@ -129,6 +151,7 @@ const authLimit = rateLimit({ windowMs:600000,limit:20,message:{ error:'Try agai
 app.get('/api/account',async (req,res)=>res.json(await account(req)))
 app.post('/api/register',authLimit,async (req,res)=>{
   const input=credentials.parse(req.body)
+  if(input.email==='portfolio-admin@example.invalid') fail(409,'This email is reserved.')
   const { rows:[current] } = await pool.query('INSERT INTO accounts(email,password_hash) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING id,email,role',[input.email,await hash(input.password)])
   if (!current) fail(409,'This email is already registered.')
   await login(req,res,current)
@@ -137,8 +160,22 @@ const fallbackHash = hash(randomBytes(32))
 app.post('/api/login',authLimit,async (req,res)=>{
   const input=credentials.parse(req.body)
   const { rows:[found] } = await pool.query('SELECT * FROM accounts WHERE email=$1',[input.email])
-  if (!await verify(found?.password_hash ?? await fallbackHash,input.password) || !found) fail(401,'Check your email and password.')
+  if (!await verify(found?.password_hash ?? await fallbackHash,input.password) || !found || found.role==='demo-admin') fail(401,'Check your email and password.')
   await login(req,res,{ id:found.id,email:found.email,role:found.role })
+})
+app.post('/api/demo/login',authLimit,async(req,res)=>{
+  if(!portfolio) fail(404,'Portfolio demonstration is disabled.')
+  const email='portfolio-admin@example.invalid'
+  const {rows:[current]}=await pool.query(`INSERT INTO accounts(email,password_hash,role) VALUES($1,$2,'demo-admin')
+    ON CONFLICT(email) DO UPDATE SET email=excluded.email WHERE accounts.role='demo-admin' RETURNING id,email,role`,[email,await hash(randomBytes(32))])
+  if(!current) fail(409,'The portfolio account could not be initialized.')
+  await login(req,res,current)
+})
+app.get('/api/demo/dashboard',async(req,res)=>{
+  if(!portfolio||(await account(req))?.role!=='demo-admin') fail(403,'Portfolio demo sign-in required.')
+  const {rows}=await pool.query('SELECT category,COUNT(*)::int total FROM components WHERE enabled GROUP BY category ORDER BY category')
+  res.json({catalog:rows,example:{revenue:150000,procurement:99000,assembly:7000,otherCosts:9000,profit:35000},
+    ticket:{status:'confirmed',description:'Example repair ticket: intermittent system shutdowns.'}})
 })
 app.post('/api/logout',async (req,res)=>{
   const token=cookieToken(req)
@@ -147,10 +184,11 @@ app.post('/api/logout',async (req,res)=>{
 })
 app.get('/api/catalog',async (req,res)=>{
   const ids=z.string().max(6000).optional().parse(req.query.ids)?.split(',').filter(Boolean).map(id=>componentId.parse(id))??[]
-  const allIds=[...new Set([...ids,...presets.flatMap(preset=>preset.ids)])]
+  const bundles=await availableBundles(pool)
+  const allIds=[...new Set([...ids,...presets.flatMap(preset=>preset.ids),...bundles.flatMap(bundle=>[bundle.cpu_id,bundle.motherboard_id,bundle.ram_id])])]
   const { rows:components }=await pool.query('SELECT * FROM components WHERE id=ANY($1::text[]) ORDER BY category,name',[allIds])
   const {rows:suppliers}=await pool.query("SELECT id,name FROM suppliers WHERE ($1 OR id<>'demo') ORDER BY name",[demo])
-  res.json({components,suppliers,categories,presets:presets.filter(preset=>preset.ids.every(id=>components.some(part=>part.id===id&&part.enabled))),demo,
+  res.json({components,suppliers,bundles,categories,presets:presets.filter(preset=>preset.ids.every(id=>components.some(part=>part.id===id&&part.enabled))),demo,portfolio,
     checkoutEnabled:Boolean(stripe && webhookSecret && demo),stages })
 })
 const catalogCache=new Map<string,{expires:number;result:Awaited<ReturnType<typeof browseCatalog>>}>()
@@ -171,8 +209,31 @@ app.post('/api/catalog/search',async (req,res)=>{
   catalogCache.set(key,{expires:Date.now()+10000,result})
   res.json(result)
 })
+app.get('/api/products/:id',async(req,res)=>{
+  const id=componentId.parse(req.params.id)
+  const [{rows:[part]},{rows:offers}]=await Promise.all([
+    pool.query('SELECT id,category,name,manufacturer,model,sku,specs,description,warranty,image_url,image_credit,source_url,source_name,released_on FROM components WHERE enabled AND id=$1',[id]),
+    catalogOffers(pool,[id],true),
+  ])
+  if(!part) fail(404,'Product not found.')
+  res.json({part,offers})
+})
+app.post('/api/recommendations',rateLimit({windowMs:60000,limit:25,message:{error:'Try recommendations again in a minute.'}}),async(req,res)=>{
+  const input=recommendationInput.parse(req.body)
+  const [{rows:offers},{rows:[settings]},bundles]=await Promise.all([
+    catalogOffers(pool,null),pool.query('SELECT * FROM store_settings'),availableBundles(pool),
+  ])
+  const ids=[...new Set([...offers.map(offer=>offer.component_id),...bundles.flatMap(bundle=>[bundle.cpu_id,bundle.motherboard_id,bundle.ram_id])])]
+  const {rows:components}=await pool.query('SELECT * FROM components WHERE enabled AND id=ANY($1::text[])',[ids])
+  const inventory=components.map(part=>({...part,quantity:1}))
+  const options=Object.fromEntries(budgetTiers.map(budget=>[budget,recommend(inventory,offers,settings,bundles,{...input,budget}).recommendation]))
+  res.json({ ...recommend(inventory,offers,settings,bundles,input),tiers:options })
+})
+app.post('/api/quote/document',async(req,res)=>{
+  sendDocument(res,'Quote',await makeQuote(quoteInput.parse(req.body)),'Generated '+new Date().toISOString().slice(0,10))
+})
 app.post('/api/quote',async (req,res)=>{
-  const { profit,procurement,fee,lines,...publicQuote }=await makeQuote(quoteInput.parse(req.body))
+  const { profit,procurement,fee,assemblyCost,lines,...publicQuote }=await makeQuote(quoteInput.parse(req.body))
   res.json({ ...publicQuote,lines:lines.map(({cost,...line})=>line) })
 })
 app.get('/api/builds',async (req,res)=>{
@@ -204,7 +265,14 @@ app.post('/api/builds',async (req,res)=>{
 app.post('/api/service',authLimit,async (req,res)=>{
   const input=z.object({ kind:z.enum(['repair','support']),email,message:z.string().trim().min(10).max(3000),preferred_at:z.iso.datetime().optional() }).parse(req.body)
   if (input.kind==='repair' && (!input.preferred_at || new Date(input.preferred_at).getTime()<=Date.now())) fail(400,'Choose a future appointment time.')
-  const { rows:[request] }=await pool.query('INSERT INTO service_requests(email,kind,message,preferred_at) VALUES($1,$2,$3,$4) RETURNING id',[input.email,input.kind,input.message,input.kind==='repair'?input.preferred_at:null])
+  const current=await account(req)
+  if(current?.role==='demo-admin') fail(403,'The portfolio dashboard account is read only.')
+  const request=await transaction(async db=>{
+    const {rows:[ticket]}=await db.query('INSERT INTO service_requests(email,kind,message,preferred_at,account_id) VALUES($1,$2,$3,$4,$5) RETURNING id',
+      [input.email,input.kind,input.message,input.kind==='repair'?input.preferred_at:null,current?.email===input.email?current.id:null])
+    await db.query("INSERT INTO repair_events(ticket_id,status) VALUES($1,'new')",[ticket.id])
+    return ticket
+  })
   res.status(201).json(request)
 })
 app.post('/api/checkout',authLimit,async (req,res)=>{
@@ -245,9 +313,48 @@ app.post('/api/checkout',authLimit,async (req,res)=>{
   await pool.query('UPDATE orders SET checkout_session=$1 WHERE id=$2 AND checkout_session IS NULL',[session.id,order.id])
   res.json({ url:session.url })
 })
+app.post('/api/checkout/simulate',authLimit,async(req,res)=>{
+  if(!portfolio) fail(404,'Simulated checkout is disabled.')
+  const current=await user(req)
+  const input=quoteInput.extend({requestId:uuid,expectedTotal:z.number().int().positive()}).parse(req.body)
+  const order=await transaction(async db=>{
+    const snapshot=await makeQuote(input,db)
+    if(!snapshot.checkout||snapshot.total!==input.expectedTotal) fail(409,'Review the updated price and compatibility before submitting.')
+    const {rows:[created]}=await db.query(`INSERT INTO orders(account_id,request_id,quote,payment_mode,stage,paid_at)
+      VALUES($1,$2,$3,'simulation',1,now()) ON CONFLICT(account_id,request_id) DO NOTHING RETURNING id`,
+      [current.id,input.requestId,JSON.stringify(snapshot)])
+    if(!created) {
+      const {rows:[previous]}=await db.query('SELECT id,payment_mode,quote FROM orders WHERE account_id=$1 AND request_id=$2',[current.id,input.requestId])
+      if(previous?.payment_mode!=='simulation'||previous.quote.total!==snapshot.total||
+        JSON.stringify(previous.quote.lines.map((line:{id:string;quantity:number})=>[line.id,line.quantity]))!==
+        JSON.stringify(snapshot.lines.map(line=>[line.id,line.quantity]))) fail(409,'This checkout request has already been used.')
+      return previous
+    }
+    await db.query('INSERT INTO order_events(order_id,stage) VALUES($1,0),($1,1)',[created.id])
+    return created
+  })
+  res.json({id:order.id})
+})
+app.get('/api/orders/:id/invoice',async(req,res)=>{
+  const current=await user(req),id=uuid.parse(req.params.id)
+  const {rows:[order]}=await pool.query('SELECT quote FROM orders WHERE id=$1 AND (account_id=$2 OR $3) AND paid_at IS NOT NULL',[id,current.id,current.role==='admin'])
+  if(!order) fail(404,'Paid order not found.')
+  sendDocument(res,'Invoice',order.quote,'Order '+id)
+})
+app.get('/api/service-history',async(req,res)=>{
+  const current=await user(req)
+  const [tickets,warranties]=await Promise.all([
+    pool.query(`SELECT id,kind,message,status,created_at,(SELECT COALESCE(jsonb_agg(jsonb_build_object(
+      'status',e.status,'note',e.note,'created_at',e.created_at) ORDER BY e.id),'[]') FROM repair_events e WHERE e.ticket_id=t.id) events
+      FROM service_requests t WHERE account_id=$1 ORDER BY created_at DESC LIMIT 100`,[current.id]),
+    pool.query(`SELECT w.id,w.order_id,w.coverage,w.expires_on FROM warranties w JOIN orders o ON o.id=w.order_id
+      WHERE o.account_id=$1 ORDER BY w.created_at DESC LIMIT 100`,[current.id]),
+  ])
+  res.json({tickets:tickets.rows,warranties:warranties.rows})
+})
 app.get('/api/orders',async (req,res)=>{
   const current=await user(req)
-  res.json((await pool.query(`SELECT id,stage,quote->'total' total,created_at,paid_at,
+  res.json((await pool.query(`SELECT id,stage,quote->'total' total,created_at,paid_at,payment_mode,
     (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.stage) FROM order_events e WHERE e.order_id=orders.id) events
     FROM orders WHERE account_id=$1 ORDER BY created_at DESC`,[current.id])).rows)
 })
@@ -255,10 +362,13 @@ app.get('/api/orders',async (req,res)=>{
 app.use('/api/admin',async (req,_res,next)=>{ await user(req,true);next() })
 app.get('/api/admin',async (_req,res)=>{
   const [orders,customers,services,suppliers,logs,analytics,settings,discounts]=await Promise.all([
-    pool.query(`SELECT o.id,o.stage,o.created_at,o.paid_at,o.quote->'total' total,a.email,p.approved_at
+    pool.query(`SELECT o.id,o.stage,o.created_at,o.paid_at,o.quote->'total' total,o.quote->'profit' profit,o.quote->'procurement' procurement,o.quote->'assemblyCost' assembly_cost,o.actual_procurement,o.actual_assembly,
+      (o.quote->>'profit')::integer + COALESCE((o.quote->>'procurement')::integer-o.actual_procurement,0)
+      + COALESCE(COALESCE((o.quote->>'assemblyCost')::integer,0)-o.actual_assembly,0) updated_profit,o.payment_mode,a.email,p.approved_at
       FROM orders o JOIN accounts a ON a.id=o.account_id LEFT JOIN purchase_reviews p ON p.order_id=o.id ORDER BY o.created_at DESC LIMIT 100`),
     pool.query("SELECT id,email,role,created_at FROM accounts ORDER BY created_at DESC LIMIT 100"),
-    pool.query('SELECT * FROM service_requests ORDER BY created_at DESC LIMIT 100'),
+    pool.query(`SELECT t.*,(SELECT COALESCE(jsonb_agg(jsonb_build_object('status',e.status,'note',e.note,'created_at',e.created_at) ORDER BY e.id),'[]')
+      FROM repair_events e WHERE e.ticket_id=t.id) events FROM service_requests t ORDER BY t.created_at DESC LIMIT 100`),
     pool.query('SELECT * FROM suppliers ORDER BY name'),
     pool.query('SELECT * FROM audit_log ORDER BY id DESC LIMIT 100'),
     pool.query(`SELECT COALESCE(sum((quote->>'total')::integer),0)::text revenue,
@@ -272,8 +382,8 @@ app.get('/api/admin',async (_req,res)=>{
 app.put('/api/admin/settings',async (req,res)=>{
   const current=await user(req,true), input:Settings=adminSettings.parse(req.body)
   await transaction(async db=>{
-    await db.query(`UPDATE store_settings SET markup_bps=$1,assembly=$2,shipping=$3,tax_bps=$4,minimum_margin_bps=$5,micro_center_location=$6`,
-      [input.markup_bps,input.assembly,input.shipping,input.tax_bps,input.minimum_margin_bps,input.micro_center_location])
+    await db.query(`UPDATE store_settings SET markup_bps=$1,assembly=$2,shipping=$3,tax_bps=$4,minimum_margin_bps=$5,micro_center_location=$6,assembly_cost=COALESCE($7,assembly_cost)`,
+      [input.markup_bps,input.assembly,input.shipping,input.tax_bps,input.minimum_margin_bps,input.micro_center_location,input.assembly_cost??null])
     await audit(db,current.id,'settings.updated','store')
   })
   catalogCache.clear()
@@ -378,10 +488,55 @@ app.put('/api/admin/discounts',async (req,res)=>{
 })
 app.put('/api/admin/service/:id',async (req,res)=>{
   const current=await user(req,true),id=uuid.parse(req.params.id)
-  const status=z.enum(['new','confirmed','closed']).parse(req.body.status)
+  const {status,note}=z.object({status:z.enum(['new','confirmed','diagnosing','awaiting-parts','ready','closed']),note:z.string().trim().max(1000).default('')}).parse(req.body)
   await transaction(async db=>{
     if (!(await db.query('UPDATE service_requests SET status=$1 WHERE id=$2',[status,id])).rowCount) fail(404,'Request not found.')
+    await db.query('INSERT INTO repair_events(ticket_id,status,note) VALUES($1,$2,$3)',[id,status,note])
     await audit(db,current.id,'service.'+status,id)
+  })
+  res.sendStatus(204)
+})
+app.put('/api/admin/orders/:id/costs',async(req,res)=>{
+  const current=await user(req,true),id=uuid.parse(req.params.id)
+  const input=z.object({procurement:cents.nullable(),assembly:cents.nullable()}).parse(req.body)
+  await transaction(async db=>{
+    const result=await db.query('UPDATE orders SET actual_procurement=$1,actual_assembly=$2 WHERE id=$3 AND paid_at IS NOT NULL',
+      [input.procurement,input.assembly,id])
+    if(!result.rowCount) fail(404,'Paid order not found.')
+    await audit(db,current.id,'order.costs.updated',id)
+  })
+  res.sendStatus(204)
+})
+app.post('/api/admin/orders/:id/warranty',async(req,res)=>{
+  const current=await user(req,true),id=uuid.parse(req.params.id)
+  const input=z.object({coverage:z.string().trim().min(1).max(1000),expires_on:z.iso.date()}).parse(req.body)
+  await transaction(async db=>{
+    const {rowCount}=await db.query(`INSERT INTO warranties(order_id,coverage,expires_on)
+      SELECT id,$2,$3 FROM orders WHERE id=$1 AND paid_at IS NOT NULL`,[id,input.coverage,input.expires_on])
+    if(!rowCount) fail(404,'Paid order not found.')
+    await audit(db,current.id,'warranty.added',id)
+  })
+  res.sendStatus(204)
+})
+app.get('/api/admin/bundles',async(_req,res)=>{
+  res.json((await pool.query('SELECT * FROM supplier_bundles ORDER BY observed_at DESC LIMIT 100')).rows)
+})
+app.put('/api/admin/bundles',async(req,res)=>{
+  const current=await user(req,true)
+  const input=z.object({id:componentId,label:text,location:text,sku:text,cpu_id:componentId,motherboard_id:componentId,ram_id:componentId,
+    price:cents.refine(value=>value>0),stock:z.number().int().min(0).max(100000),observed_at:z.iso.datetime(),
+    product_url:httpsUrl.refine(value=>['microcenter.com','www.microcenter.com'].includes(new URL(value).hostname)),enabled:z.boolean().default(true),
+  }).refine(row=>Date.parse(row.observed_at)<=Date.now(),'Observation cannot be in the future.').parse(req.body)
+  await transaction(async db=>{
+    const {rows}=await db.query('SELECT id,category FROM components WHERE id=ANY($1::text[])',[[input.cpu_id,input.motherboard_id,input.ram_id]])
+    if(!(['cpu','motherboard','ram'] as const).every(category=>rows.some(row=>row.id===input[`${category}_id`]&&row.category===category))) fail(400,'Bundle requires a CPU, motherboard, and memory kit.')
+    await db.query(`INSERT INTO supplier_bundles(id,label,location,sku,cpu_id,motherboard_id,ram_id,price,stock,source,observed_at,product_url,enabled)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'manual',$10,$11,$12)
+      ON CONFLICT(id) DO UPDATE SET label=excluded.label,location=excluded.location,sku=excluded.sku,cpu_id=excluded.cpu_id,
+        motherboard_id=excluded.motherboard_id,ram_id=excluded.ram_id,price=excluded.price,stock=excluded.stock,source='manual',
+        observed_at=excluded.observed_at,product_url=excluded.product_url,enabled=excluded.enabled`,
+      [input.id,input.label,input.location,input.sku,input.cpu_id,input.motherboard_id,input.ram_id,input.price,input.stock,input.observed_at,input.product_url,input.enabled])
+    await audit(db,current.id,'bundle.updated',input.id)
   })
   res.sendStatus(204)
 })
@@ -405,10 +560,10 @@ app.post('/api/admin/orders/:id/approve',async (req,res)=>{
   const current=await user(req,true),id=uuid.parse(req.params.id)
   await transaction(async db=>{
     const { rows:[order] }=await db.query('SELECT * FROM orders WHERE id=$1 FOR UPDATE',[id])
-    if (!order?.paid_at || order.stage!==1) fail(409,'Only paid orders awaiting procurement can be approved.')
+    if (!order?.paid_at || order.stage!==1 || order.payment_mode==='simulation') fail(409,'Only paid orders awaiting procurement can be approved.')
     const parts=order.quote.lines.map((line:{ id:string;quantity:number })=>({ component_id:line.id,quantity:line.quantity }))
     const updated=await makeQuote({parts},db)
-    const netProfit=order.quote.subtotal-updated.procurement-order.quote.shipping-order.quote.fee
+    const netProfit=order.quote.subtotal-updated.procurement-order.quote.shipping-order.quote.fee-(order.quote.assemblyCost??0)
     const {rows:[settings]}=await db.query('SELECT minimum_margin_bps FROM store_settings')
     if (!updated.available || updated.validation.critical.length || updated.validation.unknown.length || updated.procurement>order.quote.procurement ||
       netProfit*10000<order.quote.subtotal*settings.minimum_margin_bps) fail(409,'Review updated availability, cost or margin before approval.')
@@ -421,8 +576,30 @@ app.post('/api/admin/orders/:id/approve',async (req,res)=>{
 app.use('/api',(_req,res)=>res.status(404).json({ error:'API endpoint not found.' }))
 if (production) {
   const assets=fileURLToPath(new URL('../dist/',import.meta.url))
+  if(portfolio) app.use((_req,res,next)=>{res.set('X-Robots-Tag','noindex, nofollow');next()})
   app.use(express.static(assets))
-  app.get('/{*path}',(_req,res)=>res.sendFile(assets+'index.html'))
+  const escapeHtml=(value:string)=>value.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')
+  app.get('/robots.txt',(_req,res)=>res.type('text').send(portfolio?'User-agent: *\nDisallow: /\n':'User-agent: *\nDisallow: /admin\nDisallow: /account\nSitemap: '+origin+'/sitemap.xml\n'))
+  app.get('/sitemap.xml',async(_req,res)=>{
+    const {rows}=await pool.query('SELECT id FROM components WHERE enabled ORDER BY id LIMIT 49990')
+    const paths=['/','/builds','/builder','/components','/repair',...rows.map(row=>'/products/'+row.id)]
+    res.type('application/xml').send('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'+
+      paths.map(path=>'<url><loc>'+escapeHtml(origin+path)+'</loc></url>').join('')+'</urlset>')
+  })
+  app.get('/products/:id',async(req,res)=>{
+    const id=componentId.safeParse(req.params.id)
+    if(!id.success) return res.status(404).sendFile(assets+'index.html')
+    const {rows:[part]}=await pool.query('SELECT name,manufacturer,description FROM components WHERE id=$1 AND enabled',[id.data])
+    if(!part) return res.status(404).sendFile(assets+'index.html')
+    const template=await readFile(assets+'index.html','utf8')
+    const title=escapeHtml(part.name+' | Xodis Technologies')
+    const description=escapeHtml((part.description||'Specifications, supplier offers and compatibility details for '+part.manufacturer+' '+part.name+'.').slice(0,160))
+    res.type('html').send(template.replace(/<title>.*?<\/title>/,()=>'<title>'+title+'</title>')
+      .replace(/<meta name="description" content="[^"]*">/,()=>'<meta name="description" content="'+description+'">')
+      .replace('</head>',()=>'<link rel="canonical" href="'+escapeHtml(origin+'/products/'+id.data)+'"></head>'))
+  })
+  app.get(['/','/builder','/builds','/components','/repair','/support','/account','/cart','/admin','/compare'],(_req,res)=>res.sendFile(assets+'index.html'))
+  app.get('/{*path}',(_req,res)=>res.status(404).sendFile(assets+'index.html'))
 }
 app.use((error:Error & { status?:number;code?:string },_req:Request,res:Response,_next:express.NextFunction)=>{
   if (error instanceof z.ZodError) { res.status(400).json({ error:error.issues.map(issue=>issue.path.join('.')+' '+issue.message).join('; ') }); return }

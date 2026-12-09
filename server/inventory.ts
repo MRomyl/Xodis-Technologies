@@ -110,7 +110,7 @@ export async function browseCatalog(input:z.output<typeof browseInput>,demo:bool
     const field=key==='manufacturer'?'c.manufacturer':`c.specs->>${param(key)}`
     where.push(`lower(${field})=ANY(${param(selected)}::text[])`)
   }
-  const offerWhere=["o.component_id=c.id","($1 OR o.source<>'demo')","(o.source<>'authorized' OR o.observed_at>=now()-s.interval_minutes*interval '2 minutes')","(o.supplier_id<>'micro-center' OR o.location=(SELECT micro_center_location FROM store_settings))"]
+  const offerWhere=["o.component_id=c.id","($1 OR o.source<>'demo')","(o.source<>'authorized' OR o.observed_at>=now()-s.interval_minutes*interval '2 minutes')","(o.source<>'manual' OR o.observed_at>=now()-interval '7 days')","(o.supplier_id<>'micro-center' OR o.location=(SELECT micro_center_location FROM store_settings))"]
   const suppliers=selectedValues(input.supplier)
   if(suppliers.length) offerWhere.push('o.supplier_id=ANY('+param(suppliers)+'::text[])')
   if(input.priceBands.length) {

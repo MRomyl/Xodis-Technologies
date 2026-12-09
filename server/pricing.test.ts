@@ -46,3 +46,29 @@ test('quote applies cents-based markup and discount, accounts for fees and block
   assert.equal(result.checkout,false)
   assert.equal(quote([part('cpu',{})],[offer({})],{...settings,minimum_margin_bps:10000}).sufficientMargin,false)
 })
+
+test('eligible store bundles allocate the combined price once and include assembly cost in profit',()=>{
+  const parts=[part('cpu',{socket:'AM5',generation:'Ryzen 7000',watts:80}),
+    part('motherboard',{socket:'AM5',generations:['Ryzen 7000'],memory:'DDR5',dimms:4,maxRam:64}),
+    part('ram',{memory:'DDR5',sticks:2,capacity:32})]
+  const offers=parts.map(part=>offer({id:part.id,component_id:part.id}))
+  const bundle={id:'fixture',label:'Test bundle',location:'Denver',sku:'fixture',
+    cpu_id:'cpu',motherboard_id:'motherboard',ram_id:'ram',price:20001,stock:1,
+    source:'manual' as const,observed_at:new Date().toISOString(),product_url:'https://www.microcenter.com/'}
+  const bundled=quote(parts,offers,{...settings,assembly_cost:2500},0,[bundle])
+  assert.equal(bundled.bundle?.id,'fixture')
+  assert.equal(bundled.lines.reduce((sum,line)=>sum+line.cost,0),bundle.price)
+  assert.equal(bundled.procurement,bundle.price)
+  assert.equal(bundled.profit,bundled.subtotal-bundled.procurement-bundled.shipping-bundled.fee-2500)
+  assert.equal(quote(parts,offers,{...settings,micro_center_location:'Phoenix'},0,[bundle]).procurement,30000)
+  assert.equal(quote(parts,offers,settings,0,[{...bundle,stock:0}]).bundle,undefined)
+  assert.equal(quote(parts,offers,settings,0,[{...bundle,price:31000}]).bundle,undefined)
+})
+
+test('integrated graphics requires documented motherboard display outputs for checkout',()=>{
+  const cpu=part('cpu',{socket:'AM5',generation:'Ryzen 7000',integratedGraphics:true})
+  const board=part('motherboard',{socket:'AM5',generations:['Ryzen 7000']})
+  assert.match(compatibility([cpu,board]).unknown.join(' '),/display outputs/)
+  assert.match(compatibility([cpu,{...board,specs:{...board.specs,displayOutputs:false}}]).critical.join(' '),/graphics output/)
+  assert.deepEqual(compatibility([cpu,{...board,specs:{...board.specs,displayOutputs:true}}]).unknown,[])
+})
