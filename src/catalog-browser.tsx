@@ -60,7 +60,8 @@ export function CatalogBrowser({category,suppliers,parts,replace,action}:{catego
   const [availability,setAvailability]=useState<{request:string;options:Record<string,string[]>|null}>()
   const apply=(update:Partial<BrowseInput>)=>setQuery(previous=>({...previous,page:1,...update}))
   const selected=category??selectedCategory
-  const request=JSON.stringify({...query,category:selected,parts,replace})
+  const showCompatibilityFilter=Boolean(parts)&&selected!=='psu'
+  const request=JSON.stringify({...query,category:selected,parts,replace,compatible:showCompatibilityFilter&&query.compatible})
   const filters=selected?facets[selected]??{}:{}
   useEffect(()=>{
     let current=true
@@ -119,7 +120,7 @@ export function CatalogBrowser({category,suppliers,parts,replace,action}:{catego
     </div>
     <div className="catalog-controls">
       <label className="checkbox"><input type="checkbox" checked={query.stock??false} onChange={e=>apply({stock:e.target.checked})}/> In stock only</label>
-      {parts&&<label className="checkbox"><input type="checkbox" checked={query.compatible??false} onChange={e=>apply({compatible:e.target.checked})}/> Compatible parts only</label>}
+      {showCompatibilityFilter&&<label className="checkbox"><input type="checkbox" checked={query.compatible??false} onChange={e=>apply({compatible:e.target.checked})}/> Compatible parts only</label>}
       <div className="actions" aria-label="Catalog view">{(['grid','table'] as const).map(view=><button key={view} className="button secondary small" aria-pressed={mode===view} onClick={()=>setMode(view)}>{view==='grid'?'Grid':'Table'}</button>)}</div>
     </div>
     <details className="catalog-facets"><summary>Product filters</summary>{optionsError&&<p className="issue" role="alert">{optionsError}</p>}<div className="catalog-filters">
