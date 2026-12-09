@@ -2,13 +2,10 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { categories,facets,priceBands,type Category,type Component,type Offer,type Selection } from '../server/catalog.js'
 import type { BrowseInput,Fit } from '../server/inventory.js'
 import { api,date,errorText,money } from './api.js'
+import { ComponentImage } from './component-image.js'
 
 export type Listing=Component & { offer:Offer|null;fit:Fit }
 type Results={items:Listing[];total:number;pageSize:number}
-const illustratedCategories=new Set(['cpu','gpu','motherboard','ram','nvme','sata','psu','case','air','aio','fan','os'])
-export function partImage(part:Component) {
-  return part.image_url??(illustratedCategories.has(part.category)?'/parts/'+part.category+'.webp':undefined)
-}
 function Specs({item}:{item:Listing}) {
   const fields=Object.entries(item.specs)
   return <details><summary>View details</summary><p>{item.description}</p>
@@ -105,8 +102,8 @@ export function CatalogBrowser({category,suppliers,parts,replace,action}:{catego
     return parts&&<div className={'fit-label '+item.fit.status}><strong>{labels[item.fit.status]}</strong>{item.fit.reasons.map(reason=><small key={reason}>{reason}</small>)}</div>
   }
   function identity(item:Listing) {
-    return <>{partImage(item)&&<img className="catalog-photo" src={partImage(item)} loading="lazy" alt={item.image_url?item.name:categories[item.category]+' illustration'}/>}
-      <div><h3>{item.name}</h3><small>{item.manufacturer} · Model {item.model}</small><br/><small>{item.image_credit??(partImage(item)?'Category illustration':'')}</small></div></>
+    return <><ComponentImage part={item}/>
+      <div><h3>{item.name}</h3><small>{item.manufacturer} · Model {item.model}</small><br/><small>{item.image_credit??(item.image_url?'':'Product illustration')}</small></div></>
   }
   function keySpecs(item:Listing) {
     return <p className="muted catalog-key-specs">{Object.entries(facets[item.category]??{}).filter(([key])=>item.specs[key]!==undefined).slice(0,4)

@@ -169,11 +169,11 @@ body:has(.part-picker[open]){overflow:hidden}
 .part-picker .product-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 @media(max-width:540px){.part-picker .product-grid{grid-template-columns:1fr}.part-picker-header{padding:10px 12px}.part-picker-body{padding:12px}}
 
-.build-selection img{width:58px;height:48px;object-fit:contain;border-radius:5px;background:var(--bg);flex:none}
+
 .product-art img{width:100%;height:100%;object-fit:contain}
 .parts-filter{display:flex;align-items:start;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 16px;margin-bottom:14px;background:var(--surface);border:1px solid var(--border);border-radius:6px}
 .parts-filter small{line-height:1.4}
-@media(max-width:420px){.build-selection{gap:7px;padding-inline:9px}.build-selection img{width:42px;height:38px}.build-selection .icon{width:28px}}
+@media(max-width:420px){.build-selection{gap:7px;padding-inline:9px}.build-selection .component-image-thumbnail{width:42px;height:38px}.build-selection .icon{width:28px}}
 .catalog-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));gap:10px}
 .catalog-controls{display:flex;align-items:center;gap:12px 20px;flex-wrap:wrap;padding:12px 0}
 .catalog-controls .actions{margin-left:auto}
@@ -181,7 +181,7 @@ body:has(.part-picker[open]){overflow:hidden}
 .catalog-facets{margin-bottom:14px}
 .catalog-facets summary,.catalog-browser summary{cursor:pointer}
 .catalog-facets .catalog-filters{margin-top:12px}
-.catalog-photo{width:100%;height:145px;object-fit:contain;background:#050912;border-radius:5px}
+
 .catalog-product{gap:9px}
 .catalog-product h3,.catalog-key-specs{margin:0}
 .catalog-price,.fit-label{display:grid;gap:4px;line-height:1.4}
@@ -192,7 +192,7 @@ body:has(.part-picker[open]){overflow:hidden}
 .catalog-table{overflow-x:auto}
 .catalog-table table{width:100%;border-collapse:collapse;min-width:580px;text-align:left}
 .catalog-table td,.catalog-table th{padding:9px;border-bottom:1px solid var(--border);vertical-align:top}
-.catalog-table .catalog-photo{width:56px;height:50px}
+.catalog-table .component-image{width:106px;height:72px}
 .catalog-table h3{font-size:16px;margin:4px 0}
 .catalog-pager{justify-content:center;margin:16px 0}
 .summary-parts{padding:0;list-style:none}
@@ -208,3 +208,17 @@ body:has(.part-picker[open]){overflow:hidden}
 .catalog-checklist input{flex:none;margin:1px 0 0}
 .catalog-checklist .unavailable{opacity:.55;cursor:not-allowed}
 .catalog-checklist .unavailable input{cursor:not-allowed}
+
+.component-image{position:relative;isolation:isolate;display:grid;place-items:center;flex:none;width:100%;height:168px;overflow:hidden;border-radius:6px;background:#050912}
+.component-image img{width:100%;height:100%;min-height:0;object-fit:contain}
+.component-illustration{background:radial-gradient(ellipse at var(--art-position) 34%,hsl(var(--art-hue) 42% 17%),#050912 78%)}
+.component-illustration img{position:absolute;top:0;left:50%;width:auto;max-width:100%;height:86%;aspect-ratio:1;object-position:center;mix-blend-mode:screen;transform:translateX(-50%) rotate(var(--art-angle)) scale(1.08);mask-image:linear-gradient(to right,transparent,black 10%,black 90%,transparent),linear-gradient(to bottom,transparent,black 8%,black 92%,transparent);mask-composite:intersect}
+.component-art-caption{position:absolute;bottom:0;left:0;right:0;display:grid;gap:3px;padding:7px 10px;background:#050912e8;border-top:1px solid hsl(var(--art-hue) 45% 24%);color:#eef4ff}
+.component-art-caption span{color:hsl(var(--art-hue) 80% 77%);font-size:8px;font-weight:700;text-transform:uppercase;letter-spacing:.12em}
+.component-art-caption strong{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:11px}
+.component-image-thumbnail{width:58px;height:48px}
+.component-image-thumbnail .component-art-caption{display:none}
+.component-image-thumbnail img{height:100%}
+.catalog-table .component-art-caption{padding:3px 5px}
+.catalog-table .component-art-caption span{display:none}
+.catalog-table .component-art-caption strong{font-size:8px}

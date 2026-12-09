@@ -3,7 +3,8 @@ import { createRoot } from 'react-dom/client'
 import { ArrowDown, ArrowRight, Box, Check, CircuitBoard, Cpu, Download, Fan, HardDrive, Layers, Menu, Microchip, Minus, Monitor, Moon, Power, Search, ShieldCheck, ShoppingBag, Sun, UserRound, Wrench, X, Zap } from 'lucide-react'
 import { categories, presets, stages, type Category, type Component, type Selection } from '../server/catalog.js'
 import type { Quote } from '../server/pricing.js'
-import { CatalogBrowser,partImage } from './catalog-browser.js'
+import { CatalogBrowser } from './catalog-browser.js'
+import { ComponentImage } from './component-image.js'
 import { Admin } from './admin.js'
 import { api, money, date, errorText } from './api.js'
 import './style.css'
@@ -251,7 +252,7 @@ function App() {
               {selected.map(({part,item})=>{
                 const line=quote?.lines.find(line=>line.id===part.id&&line.quantity===item.quantity)
                 return <div className="build-selection" key={part.id}>
-                  {partImage(part)&&<img src={partImage(part)} alt="" loading="lazy"/>}
+                  <ComponentImage part={part} thumbnail/>
                   <div className="build-selection-details">
                     <span>{part.name}{item.quantity>1&&' × '+item.quantity}</span>
                     {line?.offer?<strong>{money(line.amount)}{line.offer.source==='demo'&&<small> · Demo</small>}</strong>:

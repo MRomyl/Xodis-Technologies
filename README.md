@@ -36,4 +36,4 @@ Set `STRIPE_SECRET_KEY` to your test secret and `STRIPE_WEBHOOK_SECRET` to the s
 - [API reference](docs/api.md)
 - [Deployment and backups](docs/deployment.md)
 
-The banner image is an original generated illustration. Component entries use original category illustrations unless an administrator supplies licensed product photography and credits.
+The banner image is an original generated illustration. Component entries use model-specific illustration cards with generated hardware art unless an administrator supplies licensed product photography and credits. Illustrations identify the model without claiming to reproduce its physical design.
