@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import pg from 'pg'
+import Stripe from 'stripe'
+import { setTimeout as pause } from 'node:timers/promises'
+
+const origin = process.env.XODIS_TEST_ORIGIN ?? 'http://127.0.0.1:3105'
+const signingSecret = 'whsec_xodis_ci_only'
+const processUnderTest = process.env.XODIS_TEST_ORIGIN ? null : spawn(process.execPath,['--import','tsx','server/index.ts'],{
+  env:{...process.env,NODE_ENV:'production',PORT:'3105',PUBLIC_URL:origin,STRIPE_SECRET_KEY:'sk_test_xodis_ci_only',STRIPE_WEBHOOK_SECRET:signingSecret},
+  stdio:'inherit',
+})
+async function request(path,{ method='GET',body,cookie,status=200 }={}) {
+  const response = await fetch(origin+'/api'+path,{ method,headers:{ Origin:origin,
+    ...(cookie?{Cookie:cookie}:{}),...(body===undefined?{}:{'Content-Type':'application/json'}),
+  },body:body===undefined?undefined:JSON.stringify(body) })
+  const raw = await response.text()
+  assert.equal(response.status,status,path+' '+raw)
+  return { body:raw?JSON.parse(raw):undefined,cookie:response.headers.get('set-cookie')?.split(';')[0] }
+}
+try {
+  for (let attempt=0;attempt<50;attempt++) {
+    try { await request('/health');break } catch (error) { if(attempt===49) throw error;await pause(100) }
+  }
+  const { body:catalog }=await request('/catalog')
+  assert.equal(catalog.demo,true)
+  assert.equal(new Set(catalog.components.map(part=>part.category)).size,12)
+  const parts=catalog.presets[0].ids.map(component_id=>({component_id,quantity:1}))
+  const {body:quote}=await request('/quote',{method:'POST',body:{parts,code:'XODIS5',total:1}})
+  assert.equal(quote.checkout,true)
+  assert.ok(quote.total>100000)
+  assert.ok(quote.discount>0)
+  const {body:invalid}=await request('/quote',{method:'POST',body:{parts:parts.map(part=>part.component_id==='ddr5'?{...part,component_id:'ddr4'}:part)}})
+  assert.equal(invalid.checkout,false)
+  const email='test-'+randomUUID()+'@example.test'
+  const {cookie}=await request('/register',{method:'POST',body:{email,password:'xodis-local-test-password'}})
+  assert.ok(cookie)
+  await request('/admin',{cookie,status:403})
+  const {body:build}=await request('/builds',{method:'POST',cookie,body:{name:'Smoke build',shared:false,parts}})
+  await request('/builds/'+build.id,{status:404})
+  await request('/builds',{method:'POST',cookie,body:{id:build.id,name:'Revised build',shared:true,parts}})
+  const {body:shared}=await request('/builds/'+build.id)
+  assert.equal(shared.name,'Revised build')
+  assert.equal(shared.parts.length,parts.length)
+  const {body:repair}=await request('/service',{method:'POST',status:201,body:{kind:'repair',email,message:'PC powers on but the display stays blank.',preferred_at:new Date(Date.now()+86400000).toISOString()}})
+  await request('/checkout',{method:'POST',cookie,status:processUnderTest?409:503,body:{parts,requestId:randomUUID(),expectedTotal:1}})
+  const {cookie:admin}=await request('/login',{method:'POST',body:{email:process.env.ADMIN_EMAIL,password:process.env.ADMIN_PASSWORD}})
+  assert.ok(admin)
+  const {body:dashboard}=await request('/admin',{cookie:admin})
+  assert.ok(dashboard.services.some(item=>item.id===repair.id))
+  await request('/admin/service/'+repair.id,{method:'PUT',cookie:admin,status:204,body:{status:'confirmed'}})
+  const sku='TEST-'+randomUUID()
+  const manual={supplier_id:'micro-center',component_id:'r7600',sku,location:'Smoke Test Store',price:19900,stock:3}
+  await request('/admin/offers',{method:'PUT',cookie:admin,status:204,body:[manual]})
+  await request('/admin/offers',{method:'PUT',cookie:admin,status:204,body:[{...manual,price:18900,stock:0}]})
+  const {body:history}=await request('/admin/history/r7600',{cookie:admin})
+  assert.deepEqual(history.filter(row=>row.sku===sku).map(row=>[row.price,row.stock]),[[18900,0],[19900,3]])
+
+  if (processUnderTest) {
+    const db = new pg.Client({connectionString:process.env.DATABASE_URL})
+    await db.connect()
+    try {
+      const checkoutSession = 'cs_test_'+randomUUID()
+      const {rows:[customer]} = await db.query('SELECT id FROM accounts WHERE email=$1',[email])
+      const {rows:[order]} = await db.query(
+        'INSERT INTO orders(account_id,request_id,quote,checkout_session) VALUES($1,$2,$3,$4) RETURNING id',
+        [customer.id,randomUUID(),JSON.stringify({...quote,procurement:quote.lines.reduce((total,line)=>total+line.offer.price*line.quantity+line.offer.shipping,0),fee:Math.ceil(quote.total*0.029)+30}),checkoutSession])
+      await db.query('INSERT INTO order_events(order_id,stage) VALUES($1,0)',[order.id])
+      await request('/admin/orders/'+order.id+'/approve',{method:'POST',cookie:admin,status:409})
+      const stripe = new Stripe('sk_test_xodis_ci_only')
+      const payload = JSON.stringify({id:'evt_'+randomUUID(),type:'checkout.session.completed',livemode:false,data:{object:{
+        id:checkoutSession,payment_status:'paid',amount_total:quote.total,currency:'usd',metadata:{orderId:order.id},
+      }}})
+      const signature = stripe.webhooks.generateTestHeaderString({payload,secret:signingSecret})
+      const send = value => fetch(origin+'/api/stripe/webhook',{method:'POST',headers:{
+        'Content-Type':'application/json','Stripe-Signature':value,
+      },body:payload})
+      assert.equal((await send('invalid')).status,400)
+      assert.equal((await send(signature)).status,200)
+      assert.equal((await send(signature)).status,200)
+      const {body:orders} = await request('/orders',{cookie})
+      assert.equal(orders[0].stage,1)
+      assert.equal(orders[0].events.length,2)
+      await request('/admin/orders/'+order.id+'/approve',{method:'POST',cookie:admin,status:204})
+      await request('/admin/orders/'+order.id+'/approve',{method:'POST',cookie:admin,status:409})
+      await request('/admin/orders/'+order.id+'/advance',{method:'POST',cookie:admin,status:204,body:{stage:1}})
+      const {rows:[messages]}=await db.query('SELECT count(*)::int queued FROM mail_outbox WHERE recipient=$1',[email])
+      assert.equal(messages.queued,2)
+    } finally {await db.end()}
+  }
+  await request('/logout',{method:'POST',cookie})
+  assert.equal((await request('/account',{cookie})).body,null)
+  console.log('API integration checks passed.')
+} finally {
+  if (processUnderTest && processUnderTest.exitCode===null) {
+    processUnderTest.kill('SIGTERM')
+    await once(processUnderTest,'exit')
+  }
+}
