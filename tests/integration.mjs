@@ -45,13 +45,21 @@ try {
   if (feedFile) {
     let synced
     for (let attempt=0;attempt<30&&!synced;attempt++) {
-      synced=(await request('/catalog')).body.offers.find(offer=>offer.sku===feedSku)
+      synced=(await request('/catalog/search',{method:'POST',body:{category:'fan',supplier:'best-buy'}})).body.items.map(item=>item.offer).find(offer=>offer?.sku===feedSku)
       if (!synced) await pause(100)
     }
     assert.equal(synced?.source,'authorized')
     assert.equal(synced?.price,1350)
   }
-  assert.equal(new Set(catalog.components.map(part=>part.category)).size,12)
+  assert.ok(catalog.presets.length)
+  const cpuPage=(await request('/catalog/search',{method:'POST',body:{category:'cpu',sort:'spec',specSort:'cores'}})).body
+  assert.ok(cpuPage.total>=100)
+  assert.equal(cpuPage.items.length,24)
+  const compatible=(await request('/catalog/search',{method:'POST',body:{category:'ram',parts:[{component_id:'b650',quantity:1}],compatible:true,stock:true}})).body
+  assert.ok(compatible.items.length)
+  assert.ok(compatible.items.every(item=>item.specs.memory==='DDR5'&&item.fit.status==='compatible'))
+  const allRam=(await request('/catalog/search',{method:'POST',body:{category:'ram',parts:[{component_id:'b650',quantity:1}],stock:true}})).body
+  assert.ok(allRam.items.some(item=>item.specs.memory==='DDR4'&&item.fit.status==='incompatible'))
   const parts=catalog.presets[0].ids.map(component_id=>({component_id,quantity:1}))
   const {body:quote}=await request('/quote',{method:'POST',body:{parts,code:'XODIS5',total:1}})
   assert.equal(quote.checkout,true)
@@ -83,6 +91,33 @@ try {
   const {body:history}=await request('/admin/history/r7600',{cookie:admin})
   assert.deepEqual(history.filter(row=>row.sku===sku).map(row=>[row.price,row.stock]),[[18900,0],[19900,3]])
 
+  const bulkId='integration-'+randomUUID()
+  const validCsv='id,category,manufacturer,model,sku,name,specs\n'+bulkId+',network,Xodis Test,'+bulkId+','+bulkId+',Integration Test NIC,"{""speed"":2500}"'
+  await request('/admin/components',{method:'PUT',cookie:admin,status:400,body:{csv:validCsv+'\nbad-id,invalid,Xodis,Bad,Bad,Bad,{}'}})
+  assert.equal((await request('/catalog/search',{method:'POST',body:{q:bulkId}})).body.total,0)
+  await request('/admin/components',{method:'PUT',cookie:admin,status:204,body:{csv:validCsv}})
+  const offerCsv='component_id,supplier_id,sku,price,stock,ships\n'+bulkId+',newegg,'+bulkId+',2999,3,true'
+  await request('/admin/offers',{method:'PUT',cookie:admin,status:204,body:{csv:offerCsv}})
+  const loadOffer=async()=> (await request('/catalog/search',{method:'POST',body:{q:bulkId,supplier:'newegg'}})).body.items[0]?.offer
+  const importedOffer=await loadOffer()
+  assert.equal(importedOffer.price,2999)
+  assert.equal(importedOffer.ships,true)
+  await request('/admin/offer-price/'+importedOffer.id,{method:'PUT',cookie:admin,status:204,body:{price:3499}})
+  await request('/admin/offers',{method:'PUT',cookie:admin,status:204,body:{csv:offerCsv.replace('2999','2599')}})
+  assert.equal((await loadOffer()).price,3499)
+  await request('/admin/offer-price/'+importedOffer.id,{method:'PUT',cookie:admin,status:204,body:{price:null}})
+  assert.equal((await loadOffer()).price,2599)
+  await request('/admin/components/'+bulkId,{method:'PATCH',cookie:admin,status:204,body:{enabled:false}})
+  assert.equal(await loadOffer(),undefined)
+  if(feedFile) {
+    await request('/admin/suppliers/best-buy/sync',{method:'POST',cookie:admin,status:204})
+    const originalFeed=await import('node:fs/promises').then(fs=>fs.readFile(feedFile,'utf8'))
+    await writeFile(feedFile,'invalid JSON')
+    await request('/admin/suppliers/best-buy/sync',{method:'POST',cookie:admin,status:502})
+    const activity=(await request('/admin/supplier-runs',{cookie:admin})).body.runs
+    assert.ok(activity.some(run=>run.supplier_id==='best-buy'&&run.trigger==='manual'&&run.error))
+    await writeFile(feedFile,originalFeed)
+  }
   if (processUnderTest) {
     await writeFile(feedFile,'[]')
     await request('/checkout',{method:'POST',cookie,status:409,body:{parts,requestId:randomUUID(),expectedTotal:1}})

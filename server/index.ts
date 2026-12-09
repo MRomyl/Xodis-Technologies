@@ -10,8 +10,9 @@ import { fileURLToPath } from 'node:url'
 import type pg from 'pg'
 import { pool, transaction } from './db.js'
 import { categories, presets, stages, type Settings } from './catalog.js'
+import { browseCatalog,browseInput,componentInput,parseImport,upsertComponent } from './inventory.js'
 import { quote } from './pricing.js'
-import { configuredAdapters, recordObservation, refreshSupplier, startSupplierSync } from './suppliers.js'
+import { configuredAdapters, recordObservation, refreshSupplier, startSupplierSync, syncSupplier } from './suppliers.js'
 
 const app = express()
 const port = Number(process.env.PORT ?? 3000)
@@ -41,7 +42,7 @@ const httpsUrl = z.url().refine(value=>new URL(value).protocol==='https:')
 const adminSettings = z.object({ markup_bps: rate, assembly: cents, shipping: cents, tax_bps: rate, minimum_margin_bps: rate, micro_center_location: z.string().trim().max(160) })
 const offerInput = z.object({ component_id: componentId, supplier_id: componentId, sku: text, location: z.string().trim().max(160).default(''),
   price: cents, original_price: cents.nullable().default(null), shipping: cents.default(0), stock: z.number().int().min(0).max(100000),
-  product_url: httpsUrl.nullable().default(null) })
+  product_url: httpsUrl.nullable().default(null), ships:z.boolean().nullable().default(null) })
 type Account = { id: string; email: string; role: 'customer'|'admin' }
 const cookieToken = (req: Request) => /(?:^|;\s*)xodis_session=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie ?? '')?.[1]
 async function account(req: Request): Promise<Account | null> {
@@ -73,7 +74,7 @@ async function makeQuote(input: z.infer<typeof quoteInput>, db: pg.Pool | pg.Poo
   const ids = input.parts.map(part=>part.component_id)
   const { rows: components } = await db.query('SELECT * FROM components WHERE id=ANY($1::text[])',[ids])
   if (components.length !== ids.length) fail(400,'A selected component is no longer in the catalog.')
-  const { rows: offers } = await db.query(`SELECT o.*,s.name supplier FROM offers o JOIN suppliers s ON s.id=o.supplier_id
+  const { rows: offers } = await db.query(`SELECT o.*,s.name supplier FROM catalog_offers o JOIN suppliers s ON s.id=o.supplier_id
     WHERE o.component_id=ANY($1::text[]) AND ($2 OR o.source<>'demo') AND (o.source<>'authorized' OR o.observed_at>=now()-s.interval_minutes*interval '2 minutes')`,[ids,demo])
   const { rows: [settings] } = await db.query('SELECT * FROM store_settings')
   const code = input.code?.toUpperCase()
@@ -144,12 +145,23 @@ app.post('/api/logout',async (req,res)=>{
   if (token) await pool.query('DELETE FROM sessions WHERE token_hash=$1',[tokenHash(token)])
   res.clearCookie('xodis_session',cookieOptions).json(null)
 })
-app.get('/api/catalog',async (_req,res)=>{
-  const { rows:components }=await pool.query('SELECT * FROM components ORDER BY category,name')
-  const { rows:offers }=await pool.query(`SELECT o.*,s.name supplier FROM offers o JOIN suppliers s ON s.id=o.supplier_id
-    WHERE ($1 OR source<>'demo') AND (source<>'authorized' OR observed_at>=now()-s.interval_minutes*interval '2 minutes') AND (supplier_id<>'micro-center' OR location=(SELECT micro_center_location FROM store_settings))`,[demo])
-  res.json({ components,offers,categories,presets:presets.filter(preset=>preset.ids.every(id=>components.some(part=>part.id===id))),demo,
+app.get('/api/catalog',async (req,res)=>{
+  const ids=z.string().max(6000).optional().parse(req.query.ids)?.split(',').filter(Boolean).map(id=>componentId.parse(id))??[]
+  const allIds=[...new Set([...ids,...presets.flatMap(preset=>preset.ids)])]
+  const { rows:components }=await pool.query('SELECT * FROM components WHERE id=ANY($1::text[]) ORDER BY category,name',[allIds])
+  const {rows:suppliers}=await pool.query("SELECT id,name FROM suppliers WHERE ($1 OR id<>'demo') ORDER BY name",[demo])
+  res.json({components,suppliers,categories,presets:presets.filter(preset=>preset.ids.every(id=>components.some(part=>part.id===id&&part.enabled))),demo,
     checkoutEnabled:Boolean(stripe && webhookSecret && demo),stages })
+})
+const catalogCache=new Map<string,{expires:number;result:Awaited<ReturnType<typeof browseCatalog>>}>()
+app.post('/api/catalog/search',async (req,res)=>{
+  const input=browseInput.parse(req.body)
+  const key=JSON.stringify(input),cached=catalogCache.get(key)
+  if(cached&&cached.expires>Date.now()) return res.json(cached.result)
+  const result=await browseCatalog(input,demo)
+  if(catalogCache.size>=150) catalogCache.delete(catalogCache.keys().next().value!)
+  catalogCache.set(key,{expires:Date.now()+10000,result})
+  res.json(result)
 })
 app.post('/api/quote',async (req,res)=>{
   const { profit,procurement,fee,lines,...publicQuote }=await makeQuote(quoteInput.parse(req.body))
@@ -256,6 +268,7 @@ app.put('/api/admin/settings',async (req,res)=>{
       [input.markup_bps,input.assembly,input.shipping,input.tax_bps,input.minimum_margin_bps,input.micro_center_location])
     await audit(db,current.id,'settings.updated','store')
   })
+  catalogCache.clear()
   res.json(input)
 })
 app.put('/api/admin/suppliers/:id',async (req,res)=>{
@@ -267,38 +280,83 @@ app.put('/api/admin/suppliers/:id',async (req,res)=>{
   })
   res.sendStatus(204)
 })
+app.get('/api/admin/components',async(req,res)=>{
+  const q=z.string().max(100).default('').parse(req.query.q)
+  const page=z.coerce.number().int().min(1).max(1000).default(1).parse(req.query.page)
+  const {rows}=await pool.query(`SELECT * FROM components WHERE strpos(lower(name||' '||id||' '||sku),lower($1))>0 OR $1='' ORDER BY name,id LIMIT 51 OFFSET $2`,[q,(page-1)*50])
+  res.json({items:rows.slice(0,50),more:rows.length>50})
+})
+app.get('/api/admin/catalog-stats',async(_req,res)=>{
+  res.json((await pool.query(`SELECT category,COUNT(*)::int total,COUNT(*) FILTER(WHERE enabled)::int enabled,
+    COUNT(*) FILTER(WHERE source_url IS NOT NULL)::int sourced FROM components GROUP BY category ORDER BY category`)).rows)
+})
+function readImport(body:unknown,kind:'components'|'offers') {
+  try {return parseImport(body,kind)}
+  catch {return fail(400,'Invalid CSV or specification JSON. Check the header and rows.')}
+}
 app.put('/api/admin/components',async (req,res)=>{
   const current=await user(req,true)
-  const input=z.object({ id:componentId, category:z.enum(Object.keys(categories) as [keyof typeof categories]),
-    manufacturer:text,model:text,sku:text,name:text,description:z.string().max(2000).default(''),warranty:z.string().max(400).default(''),
-    specs:z.record(z.string(),z.union([z.string(),z.number().nonnegative(),z.boolean(),z.array(z.string()),z.record(z.string(),z.union([z.number().nonnegative(),z.string()]))])),
-    image_url:httpsUrl.nullable().default(null),image_credit:text.nullable().default(null),
-  }).refine(entry=>Boolean(entry.image_url)===Boolean(entry.image_credit),'Provide licensed image URL and credit together').parse(req.body)
+  const payload=readImport(req.body,'components')
+  const rows=z.array(componentInput).min(1).max(250).parse(Array.isArray(payload)?payload:[payload])
+  if(new Set(rows.map(row=>row.id)).size!==rows.length) fail(400,'Duplicate component IDs in import.')
   await transaction(async db=>{
-    await db.query(`INSERT INTO components(id,category,manufacturer,model,sku,name,description,warranty,specs,image_url,image_credit)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(id) DO UPDATE SET category=excluded.category,
-      manufacturer=excluded.manufacturer,model=excluded.model,sku=excluded.sku,name=excluded.name,description=excluded.description,
-      warranty=excluded.warranty,specs=excluded.specs,image_url=excluded.image_url,image_credit=excluded.image_credit`,
-      [input.id,input.category,input.manufacturer,input.model,input.sku,input.name,input.description,input.warranty,JSON.stringify(input.specs),input.image_url,input.image_credit])
-    await audit(db,current.id,'component.updated',input.id)
+    for(const row of rows) await upsertComponent(db,row,true)
+    await audit(db,current.id,'component.updated',rows.length+' catalog records')
   })
+  catalogCache.clear()
+  res.sendStatus(204)
+})
+app.patch('/api/admin/components/:id',async(req,res)=>{
+  const current=await user(req,true),id=componentId.parse(req.params.id),{enabled}=z.object({enabled:z.boolean()}).parse(req.body)
+  await transaction(async db=>{
+    const result=await db.query('UPDATE components SET enabled=$1 WHERE id=$2',[enabled,id])
+    if(!result.rowCount) fail(404,'Component not found.')
+    await audit(db,current.id,enabled?'component.enabled':'component.disabled',id)
+  })
+  catalogCache.clear()
+  res.sendStatus(204)
+})
+app.get('/api/admin/supplier-runs',async(_req,res)=>{
+  const {rows}=await pool.query('SELECT r.*,s.name supplier FROM supplier_sync_runs r JOIN suppliers s ON s.id=r.supplier_id ORDER BY r.finished_at DESC,r.id DESC LIMIT 50')
+  res.json({runs:rows,configured:adapters.map(adapter=>adapter.supplierId)})
+})
+app.post('/api/admin/suppliers/:id/sync',async(req,res)=>{
+  const current=await user(req,true)
+  const adapter=adapters.find(item=>item.supplierId===req.params.id)??fail(409,'This supplier has no configured authorized feed.')
+  const completed=await syncSupplier(adapter,'manual').catch(()=>fail(502,'Synchronization failed. Check the supplier activity log.'))
+  if(!completed) fail(409,'A synchronization is already running for this supplier.')
+  await audit(pool,current.id,'supplier.synchronized',adapter.supplierId)
+  catalogCache.clear()
   res.sendStatus(204)
 })
 app.put('/api/admin/offers',async (req,res)=>{
   const current=await user(req,true)
   const input=z.array(offerInput.refine(value=>value.original_price===null || value.original_price>=value.price)
-    .refine(value=>value.supplier_id!=='demo' && (value.supplier_id!=='micro-center' || Boolean(value.location)),'Select a real supplier and include a Micro Center location.')).min(1).max(100).parse(req.body)
+    .refine(value=>value.supplier_id!=='demo' && (value.supplier_id!=='micro-center' || Boolean(value.location)),'Select a real supplier and include a Micro Center location.')).min(1).max(100).parse(readImport(req.body,'offers'))
   await transaction(async db=>{
     for (const offer of input) {
       await recordObservation(db,offer,'manual')
       await audit(db,current.id,'offer.manual',offer.supplier_id+'/'+offer.sku)
     }
   })
+  catalogCache.clear()
+  res.sendStatus(204)
+})
+app.put('/api/admin/offer-price/:id',async(req,res)=>{
+  const current=await user(req,true)
+  const id=z.string().regex(/^\d{1,18}$/).parse(req.params.id)
+  const {price}=z.object({price:cents.nullable()}).parse(req.body)
+  await transaction(async db=>{
+    const result=await db.query('UPDATE offers SET override_price=$1,override_at=CASE WHEN $1::int IS NULL THEN NULL ELSE now() END WHERE id=$2',[price,id])
+    if(!result.rowCount) fail(404,'Offer not found.')
+    await audit(db,current.id,price===null?'offer.override-cleared':'offer.override-set',id)
+  })
+  catalogCache.clear()
   res.sendStatus(204)
 })
 app.get('/api/admin/history/:id',async (req,res)=>{
   const id=componentId.parse(req.params.id)
-  res.json((await pool.query(`SELECT h.*,o.sku,o.location,s.name supplier FROM offer_history h JOIN offers o ON o.id=h.offer_id
+  res.json((await pool.query(`SELECT h.*,o.sku,o.location,o.override_price,s.name supplier FROM offer_history h JOIN offers o ON o.id=h.offer_id
     JOIN suppliers s ON s.id=o.supplier_id WHERE o.component_id=$1 ORDER BY h.observed_at DESC,h.id DESC LIMIT 200`,[id])).rows)
 })
 app.put('/api/admin/discounts',async (req,res)=>{
@@ -344,7 +402,7 @@ app.post('/api/admin/orders/:id/approve',async (req,res)=>{
     const updated=await makeQuote({parts},db)
     const netProfit=order.quote.subtotal-updated.procurement-order.quote.shipping-order.quote.fee
     const {rows:[settings]}=await db.query('SELECT minimum_margin_bps FROM store_settings')
-    if (!updated.available || updated.validation.critical.length || updated.procurement>order.quote.procurement ||
+    if (!updated.available || updated.validation.critical.length || updated.validation.unknown.length || updated.procurement>order.quote.procurement ||
       netProfit*10000<order.quote.subtotal*settings.minimum_margin_bps) fail(409,'Review updated availability, cost or margin before approval.')
     const inserted=await db.query('INSERT INTO purchase_reviews(order_id,approved_by,procurement_snapshot) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING order_id',[id,current.id,JSON.stringify(updated.lines)])
     if (!inserted.rowCount) fail(409,'Procurement has already been approved.')

@@ -2,6 +2,7 @@ import type { Category, Offer, Part, Settings } from './catalog.js'
 
 export function compatibility(parts: Part[]) {
   const critical: string[] = []
+  const unknown: string[] = []
   const warnings: string[] = []
   const grouped = (key: Category) => parts.filter(part => part.category === key)
   const get = (key: Category) => grouped(key)[0]?.specs
@@ -22,7 +23,9 @@ export function compatibility(parts: Part[]) {
   }
   if (air && aio) critical.push('Choose one CPU cooler.')
   if (cpu && board) {
-    if (!cpu.socket || !board.socket || cpu.socket !== board.socket) critical.push('CPU and motherboard sockets do not match.')
+    if (!cpu.socket || !board.socket) unknown.push('CPU or motherboard socket is undocumented.')
+    else if (cpu.socket !== board.socket) critical.push('CPU and motherboard sockets do not match.')
+    else if (!cpu.generation || (!board.generations && !board.biosRequirements)) unknown.push('CPU support or BIOS requirements are undocumented.')
     else if (!list(board.generations).includes(cpu.generation)) {
       const requirement = (board.biosRequirements as Record<string,string> | undefined)?.[String(cpu.generation)]
       if (!requirement) critical.push('The selected chipset and BIOS have no documented support for this processor.')
@@ -30,36 +33,48 @@ export function compatibility(parts: Part[]) {
     }
   }
   if (board && ram.length) {
-    if (ram.some(item => item.specs.memory !== board.memory)) critical.push('Memory generation does not match motherboard.')
-    if (ram.reduce((total, item) => total + number(item.specs.capacity) * item.quantity, 0) > number(board.maxRam)) critical.push('RAM capacity exceeds motherboard limits.')
-    if (ram.reduce((total, item) => total + number(item.specs.sticks) * item.quantity, 0) > number(board.dimms)) critical.push('The memory kits exceed the available DIMM slots.')
-    if (ram.some(item => number(item.specs.speed) > number(board.maxSpeed))) warnings.push('Memory may run below its advertised speed.')
+    if (!board.memory || ram.some(item=>!item.specs.memory)) unknown.push('Motherboard or RAM memory type is undocumented.')
+    if (board.memory && ram.some(item => item.specs.memory && item.specs.memory !== board.memory)) critical.push('Memory generation does not match motherboard.')
+    if (!board.maxRam || !board.dimms || ram.some(item=>!item.specs.capacity||!item.specs.sticks)) unknown.push('RAM capacity or DIMM limits are undocumented.')
+    if (board.maxRam && ram.reduce((total, item) => total + number(item.specs.capacity) * item.quantity, 0) > number(board.maxRam)) critical.push('RAM capacity exceeds motherboard limits.')
+    if (board.dimms && ram.reduce((total, item) => total + number(item.specs.sticks) * item.quantity, 0) > number(board.dimms)) critical.push('The memory kits exceed the available DIMM slots.')
+    if (board.maxSpeed && ram.some(item => number(item.specs.speed) > number(board.maxSpeed))) warnings.push('Memory may run below its advertised speed.')
     if (ram.length > 1) warnings.push('Mixing memory kits may require reduced speeds or manual tuning.')
   }
-  if (board && chassis && !list(chassis.forms).includes(board.form)) critical.push('Motherboard form factor does not fit the case.')
-  if (gpu && chassis && (number(gpu.length) > number(chassis.gpu) || number(gpu.slots) > number(chassis.slots))) critical.push('Graphics card exceeds case clearance.')
-  if (air && chassis && number(air.height) > number(chassis.cooler)) critical.push('Air cooler exceeds case height clearance.')
+  if (board && chassis && (!board.form||!chassis.forms)) unknown.push('Motherboard or case form factor is undocumented.')
+  if (board?.form && chassis?.forms && !list(chassis.forms).includes(board.form)) critical.push('Motherboard form factor does not fit the case.')
+  if (gpu && chassis && (!gpu.length||!chassis.gpu||!gpu.slots||!chassis.slots)) unknown.push('GPU or case clearance is undocumented.')
+  if (gpu && chassis && ((chassis.gpu && number(gpu.length) > number(chassis.gpu)) || (chassis.slots && number(gpu.slots) > number(chassis.slots)))) critical.push('Graphics card exceeds case clearance.')
+  if (air && chassis && (!air.height||!chassis.cooler)) unknown.push('Cooler height or case clearance is undocumented.')
+  if (air && chassis?.cooler && number(air.height) > number(chassis.cooler)) critical.push('Air cooler exceeds case height clearance.')
   if (aio && chassis) {
-    if (!list(chassis.radiators).includes(String(aio.radiator))) critical.push('Case does not support this radiator size.')
+    if (!aio.radiator||!chassis.radiators) unknown.push('Radiator mounting specifications are undocumented.')
+    else if (!list(chassis.radiators).includes(String(aio.radiator))) critical.push('Case does not support this radiator size.')
     if (gpu && number(gpu.length) + number(aio.frontClearance) > number(chassis.gpu)) warnings.push('Confirm radiator position and GPU clearance before assembly.')
   }
-  if (cpu && cooler && !list(cooler.sockets).includes(cpu.socket)) critical.push('Cooler mounting does not support the CPU socket.')
+  if (cpu && cooler && (!cpu.socket||!cooler.sockets)) unknown.push('CPU or cooler mounting socket is undocumented.')
+  if (cpu?.socket && cooler?.sockets && !list(cooler.sockets).includes(cpu.socket)) critical.push('Cooler mounting does not support the CPU socket.')
   if (cpu && cooler && number(cpu.watts) > number(cooler.capacity)) warnings.push('Cooling capacity should be checked for sustained CPU loads.')
-  if (psu && chassis && !list(chassis.psuForms).includes(psu.form)) critical.push('PSU form factor does not fit the case.')
-  if (psu && number(psu.watts) < watts) critical.push('Power supply is below estimated load.')
+  if (psu && chassis && (!chassis.psuForms||!psu.form)) unknown.push('PSU or case power supply form factor is undocumented.')
+  if (psu?.form && chassis?.psuForms && !list(chassis.psuForms).includes(psu.form)) critical.push('PSU form factor does not fit the case.')
+  if (psu && (!psu.watts||(cpu&&!cpu.watts)||(gpu&&!gpu.watts))) unknown.push('CPU, GPU or PSU power specifications are incomplete.')
+  if (psu?.watts && number(psu.watts) < watts) critical.push('Power supply is below estimated load.')
   else if (psu && number(psu.watts) < recommended) warnings.push('Consider a higher wattage power supply for headroom.')
   if (psu) {
     const connectors = (psu.connectors ?? {}) as Record<string,number>
     const graphics = (gpu?.connectors ?? {}) as Record<string,number>
-    if (Object.entries(graphics).some(([key, value]) => (connectors[key] ?? 0) < value)) critical.push('PSU lacks the required GPU connectors.')
-    if (board && (connectors.eps8 ?? 0) < (number(board.eps8) || 1)) critical.push('PSU lacks the required CPU power connectors.')
-    if (count('sata') > (connectors.sata ?? 0)) critical.push('PSU lacks SATA power connectors.')
+    if ((!psu.connectors&&(board||gpu||count('sata'))) || (gpu&&!gpu.connectors)) unknown.push('PSU or GPU connector specifications are incomplete.')
+    if (psu.connectors && Object.entries(graphics).some(([key, value]) => (connectors[key] ?? 0) < value)) critical.push('PSU lacks the required GPU connectors.')
+    if (psu.connectors && board && (connectors.eps8 ?? 0) < (number(board.eps8) || 1)) critical.push('PSU lacks the required CPU power connectors.')
+    if (psu.connectors && count('sata') > (connectors.sata ?? 0)) critical.push('PSU lacks SATA power connectors.')
   }
-  if (board && (count('nvme') > number(board.nvme) || count('sata') > number(board.sata))) critical.push('Selected storage exceeds available motherboard interfaces.')
+  if (board && ((count('nvme')&&board.nvme===undefined)||(count('sata')&&board.sata===undefined))) unknown.push('Available motherboard storage slots are undocumented.')
+  if (board && ((board.nvme!==undefined && count('nvme') > number(board.nvme)) || (board.sata!==undefined && count('sata') > number(board.sata)))) critical.push('Selected storage exceeds available motherboard interfaces.')
   if (board && count('nvme') && count('sata') && board.sharedStorage) warnings.push('Check the motherboard manual for shared storage lanes.')
-  if (chassis && count('sata') > number(chassis.bays)) critical.push('Selected SATA drives exceed case drive bays.')
-  if (chassis && count('fan') > number(chassis.fans)) critical.push('Selected fans exceed case mounting positions.')
-  return { critical: [...new Set(critical)], warnings, missing, watts, recommended }
+  if (chassis && ((count('sata')&&chassis.bays===undefined)||(count('fan')&&chassis.fans===undefined))) unknown.push('Case drive bay or fan mounting limits are undocumented.')
+  if (chassis?.bays!==undefined && count('sata') > number(chassis.bays)) critical.push('Selected SATA drives exceed case drive bays.')
+  if (chassis?.fans!==undefined && count('fan') > number(chassis.fans)) critical.push('Selected fans exceed case mounting positions.')
+  return { critical: [...new Set(critical)], warnings, unknown:[...new Set(unknown)], missing, watts, recommended }
 }
 
 export function selectOffer(offers: Offer[], part: Part, location: string) {
@@ -77,7 +92,7 @@ export function quote(parts: Part[], offers: Offer[], settings: Settings, discou
     const cost = offer ? offer.price * part.quantity + offer.shipping : 0
     return { ...part, offer, cost, amount: Math.ceil(cost * (1 + settings.markup_bps/10000)) }
   })
-  const available = lines.every(line => line.offer)
+  const available = lines.every(line => line.offer&&line.enabled!==false)
   const procurement = lines.reduce((total,line) => total+line.cost,0)
   const merchandise = lines.reduce((total,line) => total+line.amount,0)
   const licensing = lines.filter(line => line.category==='os').reduce((total,line) => total+line.amount,0)
@@ -90,7 +105,7 @@ export function quote(parts: Part[], offers: Offer[], settings: Settings, discou
   const fee = total ? Math.ceil(total*0.029)+30 : 0
   const profit = subtotal-procurement-shipping-fee
   const sufficientMargin = subtotal > 0 && profit * 10000 >= subtotal * settings.minimum_margin_bps
-  const checkout = available && sufficientMargin && !validation.missing.length && !validation.critical.length
-  return { lines, validation, procurement, merchandise, licensing, available, assembly, shipping, discount, tax, subtotal, total, fee, profit, sufficientMargin, checkout }
+  const checkout = available && sufficientMargin && !validation.missing.length && !validation.critical.length && !validation.unknown.length
+  return { lines, validation, procurement, merchandise, markup:merchandise-procurement, licensing, available, assembly, shipping, discount, tax, subtotal, total, fee, profit, sufficientMargin, checkout }
 }
 export type Quote = ReturnType<typeof quote>
