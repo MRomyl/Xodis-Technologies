@@ -248,12 +248,20 @@ function App() {
                 {(!selected.length||repeatableCategories.includes(key))&&<button className="button secondary small"
                   aria-label={'Choose '+categories[key].toLowerCase()} aria-haspopup="dialog" onClick={()=>setPicker({category:key})}>Choose</button>}
               </div>
-              {selected.map(({part,item})=><div className="build-selection" key={part.id}>
-                {partImage(part)&&<img src={partImage(part)} alt="" loading="lazy"/>}<span>{part.name}{item.quantity>1&&' × '+item.quantity}</span>
-                <button className="button secondary small" aria-haspopup="dialog" aria-label={'Replace '+part.name}
-                  onClick={()=>setPicker({category:key,original:item})}>Replace</button>
-                <button className="icon" aria-label={'Remove one '+part.name} onClick={()=>remove(part.id)}><Minus size={16}/></button>
-              </div>)}
+              {selected.map(({part,item})=>{
+                const line=quote?.lines.find(line=>line.id===part.id&&line.quantity===item.quantity)
+                return <div className="build-selection" key={part.id}>
+                  {partImage(part)&&<img src={partImage(part)} alt="" loading="lazy"/>}
+                  <div className="build-selection-details">
+                    <span>{part.name}{item.quantity>1&&' × '+item.quantity}</span>
+                    {line?.offer?<strong>{money(line.amount)}{line.offer.source==='demo'&&<small> · Demo</small>}</strong>:
+                      <small>{line||quoteError?'Price unavailable':'Calculating price…'}</small>}
+                  </div>
+                  <button className="button secondary small" aria-haspopup="dialog" aria-label={'Replace '+part.name}
+                    onClick={()=>setPicker({category:key,original:item})}>Replace</button>
+                  <button className="icon" aria-label={'Remove one '+part.name} onClick={()=>remove(part.id)}><Minus size={16}/></button>
+                </div>
+              })}
             </section>
           })}
         </section>)}<div className="actions builder-tools">{parts.length>0&&<button className="button secondary" onClick={()=>exportBuild(parts,saved?.name??'Custom PC')}><Download size={17}/> Export build</button>}</div>
