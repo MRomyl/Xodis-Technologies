@@ -15,6 +15,7 @@ import { configuredAdapters, recordObservation, refreshSupplier, startSupplierSy
 
 const app = express()
 const port = Number(process.env.PORT ?? 3000)
+const bindHost = process.env.BIND_HOST ?? '127.0.0.1'
 const production = process.env.NODE_ENV === 'production'
 const demo = process.env.DEMO_MODE !== 'false'
 const adapters = configuredAdapters()
@@ -382,5 +383,5 @@ if (smtp) {
 }
 startSupplierSync(adapters)
 setInterval(()=>void pool.query('DELETE FROM sessions WHERE expires_at<=now()').catch(()=>console.error('Session cleanup unavailable')),3600000).unref()
-const server=app.listen(port,()=>console.log(JSON.stringify({event:'listening',port,demo})))
+const server=app.listen(port,bindHost,()=>console.log(JSON.stringify({event:'listening',port,demo})))
 for (const signal of ['SIGINT','SIGTERM'] as const) process.on(signal,()=>server.close(()=>void pool.end().then(()=>process.exit(0))))

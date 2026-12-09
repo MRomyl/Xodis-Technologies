@@ -1,0 +1,42 @@
+name: Build and test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: xodis
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: xodis
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U xodis -d xodis" --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://xodis:ci-only@localhost:5432/xodis
+      SEED_DEMO: "true"
+      ADMIN_EMAIL: admin@example.test
+      ADMIN_PASSWORD: xodis-ci-only-password
+      PUBLIC_URL: http://localhost:3000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npm run db:setup
+      - run: npm run db:setup
+      - run: npm run test:integration
+      - run: docker compose config --quiet
+        env:
+          POSTGRES_PASSWORD: ci-only
+      - run: docker build -t xodis-app:ci .

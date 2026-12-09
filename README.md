@@ -1,0 +1,38 @@
+# Xodis Technologies
+
+Xodis is a custom PC storefront, configurator and service desk. React and TypeScript power the storefront. Express handles server-side quotes, account sessions and test checkout. PostgreSQL stores components, supplier offers, saved builds, orders and repair requests.
+
+The seed contains 18 components across all 12 hardware and software categories, plus gaming and workstation presets. Offers in the demonstration catalog are labeled with their source and observation time. Stripe accepts test credentials only and the procurement workflow records administrative approval without transmitting purchases.
+
+## Run with Docker Compose
+
+1. Install Docker Engine with Compose v2. Copy `.env.example` to `.env`.
+2. Set a strong alphanumeric `POSTGRES_PASSWORD`, `PUBLIC_URL=http://localhost:8080`, and a local `ADMIN_EMAIL` and `ADMIN_PASSWORD` of at least 16 characters. Compose uses the same password to configure the database connection. Restrict access to the environment file.
+3. Run `docker compose up -d --build` and open `http://localhost:8080`. The migration service creates the schema and seeds the catalog before the app starts.
+4. Use **Prebuilt PCs → Configure Vector** for a complete build. Try the seeded discount `XODIS5`. Sign in with the bootstrap account to open **Admin dashboard**.
+
+## Run for development
+
+Use Node.js 24+, npm and a working PostgreSQL 18 instance. Set `DATABASE_URL` to an empty local development database, `SEED_DEMO=true`, and `PUBLIC_URL=http://localhost:5173` in `.env`.
+
+```sh
+npm ci
+npm run db:setup
+npm run dev
+```
+
+Vite serves the storefront on port 5173 and proxies API calls to Express on port 3000. Run `npm test` and `npm run build` for the unit tests and type-checked bundle. Run `npm run test:integration` against a disposable seeded PostgreSQL database with the bootstrap admin environment variables set. The integration suite creates fixture records. It starts a production-mode server on port 3105 and accepts `XODIS_TEST_ORIGIN` to use an existing test server.
+
+## Stripe and notifications
+
+Set `STRIPE_SECRET_KEY` to your test secret and `STRIPE_WEBHOOK_SECRET` to the signing secret for the test endpoint. In local development, Stripe CLI can forward events to `http://localhost:3000/api/stripe/webhook`. Register `checkout.session.completed` and `checkout.session.async_payment_succeeded`. The handler reconciles the signed event against the order and marks it paid only when the session, amount and currency match. Use Stripe test payment details. Set `SMTP_URL` and `SMTP_FROM` to deliver confirmation and order status emails. The outbox retains messages pending delivery. [Stripe Checkout documentation](https://docs.stripe.com/payments/existing-customers?platform=web&ui=stripe-hosted)
+
+## Project documentation
+
+- [Supplier access and licensing research](docs/suppliers.md)
+- [Implementation phases](docs/plan.md)
+- [Architecture and database schema](docs/architecture.md)
+- [API reference](docs/api.md)
+- [Deployment and backups](docs/deployment.md)
+
+The banner image is an original generated illustration. Component entries use category icons unless an administrator supplies licensed product photography and credits.

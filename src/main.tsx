@@ -214,7 +214,7 @@ function App() {
         <p>From competitive gaming to demanding creative work, configure a PC around the hardware you want and the way you work.</p>
         <div className="actions"><button className="button primary" onClick={()=>navigate('builder')}>Start your build <ArrowRight size={18}/></button><button className="button secondary" onClick={()=>navigate('builds')}>Explore prebuilt PCs</button></div>
       </div><div className="hero-art" role="img" aria-label="Custom black desktop PC with green illuminated cooling fans"></div></div></section>
-      <div className="feature-strip"><div className="wrap features"><span><ShieldCheck/> Compatibility checked</span><span><CircuitBoard/> Hand-picked components</span><span><Wrench/> Assembly &amp; support</span><span><Zap/> Performance focused</span></div></div>
+      <div className="feature-strip"><div className="wrap features"><span><ShieldCheck/> Compatibility checked</span><span><CircuitBoard/> Hand-picked components</span><span><Wrench/> Assembly &amp; support</span><span><Zap/> Power draw estimates</span></div></div>
       <section className="wrap home-section"><div className="section-heading"><div><span className="overline">HARDWARE CATALOG</span><h2>Shop components</h2></div><button className="text-link" onClick={()=>browse()}>View all components <ArrowRight size={16}/></button></div>
         <div className="category-grid">{landingCategories.map(category=>{const Icon=icons[category];return <button key={category} className="category-card" onClick={()=>browse(category)}><Icon size={31} strokeWidth={1.4}/><span>{category==='ram'?'Memory':categories[category]+'s'}</span><ArrowRight size={16}/></button>})}</div>
       </section>

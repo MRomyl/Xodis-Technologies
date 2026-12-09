@@ -1,0 +1,26 @@
+name: Deploy Xodis
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: production
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    environment: production
+    runs-on: [self-hosted, linux, xodis]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate and deploy approved revision
+        env:
+          XODIS_ENV_FILE: ${{ vars.XODIS_ENV_FILE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -r "$XODIS_ENV_FILE"
+          docker compose --project-name xodis --env-file "$XODIS_ENV_FILE" config --quiet
+          docker compose --project-name xodis --env-file "$XODIS_ENV_FILE" build
+          docker compose --project-name xodis --env-file "$XODIS_ENV_FILE" up -d --wait --wait-timeout 180
+          curl --fail --silent --show-error http://127.0.0.1:8080/api/health

@@ -4,12 +4,28 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import pg from 'pg'
 import Stripe from 'stripe'
+import { mkdtemp, writeFile, unlink, rmdir } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 
 const origin = process.env.XODIS_TEST_ORIGIN ?? 'http://127.0.0.1:3105'
 const signingSecret = 'whsec_xodis_ci_only'
+const feedDirectory = process.env.XODIS_TEST_ORIGIN ? null : await mkdtemp(join(tmpdir(),'xodis-feed-'))
+const feedFile = feedDirectory ? join(feedDirectory,'best-buy.json') : null
+const feedSku = 'TEST-'+randomUUID()
+if (feedFile) {
+  const db = new pg.Client({connectionString:process.env.DATABASE_URL})
+  await db.connect()
+  try { await db.query("UPDATE suppliers SET last_attempt=NULL WHERE id='best-buy'") }
+  finally { await db.end() }
+  await writeFile(feedFile,JSON.stringify([{
+  supplier_id:'best-buy',component_id:'p12',sku:feedSku,location:'',price:1350,original_price:null,
+  shipping:0,stock:2,product_url:null,observed_at:new Date().toISOString(),
+  }]))
+}
 const processUnderTest = process.env.XODIS_TEST_ORIGIN ? null : spawn(process.execPath,['--import','tsx','server/index.ts'],{
-  env:{...process.env,NODE_ENV:'production',PORT:'3105',PUBLIC_URL:origin,STRIPE_SECRET_KEY:'sk_test_xodis_ci_only',STRIPE_WEBHOOK_SECRET:signingSecret},
+  env:{...process.env,NODE_ENV:'production',PORT:'3105',PUBLIC_URL:origin,STRIPE_SECRET_KEY:'sk_test_xodis_ci_only',STRIPE_WEBHOOK_SECRET:signingSecret,AUTHORIZED_FEEDS:JSON.stringify({'best-buy':feedFile})},
   stdio:'inherit',
 })
 async function request(path,{ method='GET',body,cookie,status=200 }={}) {
@@ -26,6 +42,15 @@ try {
   }
   const { body:catalog }=await request('/catalog')
   assert.equal(catalog.demo,true)
+  if (feedFile) {
+    let synced
+    for (let attempt=0;attempt<30&&!synced;attempt++) {
+      synced=(await request('/catalog')).body.offers.find(offer=>offer.sku===feedSku)
+      if (!synced) await pause(100)
+    }
+    assert.equal(synced?.source,'authorized')
+    assert.equal(synced?.price,1350)
+  }
   assert.equal(new Set(catalog.components.map(part=>part.category)).size,12)
   const parts=catalog.presets[0].ids.map(component_id=>({component_id,quantity:1}))
   const {body:quote}=await request('/quote',{method:'POST',body:{parts,code:'XODIS5',total:1}})
@@ -59,6 +84,9 @@ try {
   assert.deepEqual(history.filter(row=>row.sku===sku).map(row=>[row.price,row.stock]),[[18900,0],[19900,3]])
 
   if (processUnderTest) {
+    await writeFile(feedFile,'[]')
+    await request('/checkout',{method:'POST',cookie,status:409,body:{parts,requestId:randomUUID(),expectedTotal:1}})
+    // A rejected checkout rolls back its snapshot refresh.
     const db = new pg.Client({connectionString:process.env.DATABASE_URL})
     await db.connect()
     try {
@@ -98,4 +126,5 @@ try {
     processUnderTest.kill('SIGTERM')
     await once(processUnderTest,'exit')
   }
+  if (feedFile) { await unlink(feedFile); await rmdir(feedDirectory) }
 }
