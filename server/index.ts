@@ -114,7 +114,15 @@ async function makeQuote(input: z.infer<typeof quoteInput>, db: pg.Pool | pg.Poo
 
 app.disable('x-powered-by')
 if (production) app.set('trust proxy',1)
-app.use(helmet({ contentSecurityPolicy:{ directives:{ imgSrc:["'self'",'https:','data:'],styleSrc:["'self'","'unsafe-inline'"] } } }))
+const httpsOrigin=origin.startsWith('https:')
+app.use(helmet({
+  strictTransportSecurity:httpsOrigin,
+  contentSecurityPolicy:{directives:{
+    imgSrc:["'self'",'https:','data:'],
+    styleSrc:["'self'","'unsafe-inline'"],
+    upgradeInsecureRequests:httpsOrigin?[]:null,
+  }},
+}))
 app.get('/api/health', async (_req,res) => {
   await pool.query('SELECT 1')
   res.json({ status:'ok' })
