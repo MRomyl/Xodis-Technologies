@@ -7,3 +7,6 @@ backups/
 .DS_Store
 deploy/feeds/*
 !deploy/feeds/.gitkeep
+
+/test-results/
+/playwright-report/

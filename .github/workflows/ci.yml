@@ -36,6 +36,8 @@ jobs:
       - run: npm run db:setup
       - run: npm run db:setup
       - run: npm run test:integration
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
       - run: docker compose config --quiet
         env:
           POSTGRES_PASSWORD: ci-only

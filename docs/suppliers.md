@@ -14,3 +14,7 @@ Reviewed December 8, 2026. Xodis uses a PostgreSQL hardware catalog with a separ
 | [Open Icecat](https://www.icecat.org/) | Candidate source of specifications and media under applicable content terms. Coverage and licensing need item-level review. It is a product content catalog. |
 
 Unofficial PCPartPicker exports and scrapers were excluded because authorized reuse and sustained access were not verified. Before enabling any provider, confirm contractual uses, refresh and retention limits, SKU mappings and display rights. Add read-only adapters first. A future write integration requires explicit approval, a payment reconciliation check, landed-cost revalidation and a persistent vendor idempotency key.
+
+## Store-specific bundles
+
+Micro Center advertises store-specific CPU, motherboard and RAM bundles publicly. Xodis supports manually recorded bundle observations for an exact configured store, using administrator-supplied product IDs, price, stock, timestamp and URL. The quote engine uses the observation only when applicable and favorable. These records expire after 24 hours and do not represent an authorized automated Micro Center feed. [Micro Center bundle listings](https://www.microcenter.com/site/content/bundle-and-save.aspx)

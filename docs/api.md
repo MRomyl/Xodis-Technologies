@@ -9,6 +9,17 @@ Requests and responses are JSON unless specified. Errors have an `error` string.
 | POST `/api/catalog/search` | Paginated full-text and faceted search with an optional build for fit checks. Manufacturer, supplier, and technical filter values accept arrays. `priceBands` accepts predefined price-range keys. |
 | GET `/api/catalog/filter-options?category=ram` | Available manufacturer and technical checklist values for the selected category. |
 | POST `/api/catalog/filter-options` | With optional `category`, `manufacturer`, and `specs`, returns checklist values that match selections in the other groups. |
+| GET `/api/products/:id` | Enabled component and store-scoped offers with freshness, including outdated observations for reference. |
+| POST `/api/recommendations` | `{budget,workload,resolution,games}`. Returns a current recommendation and six budget tiers. |
+| POST `/api/quote/document` | Same input as quote, generates a PDF estimate. |
+| GET `/api/orders/:id/invoice` | PDF for a paid test or simulated order. Owner or full administrator. |
+| GET `/api/service-history` | Signed-in customer's linked tickets, events and warranties. |
+| POST `/api/demo/login` | Opens restricted recruiter session when portfolio mode is enabled. |
+| GET `/api/demo/dashboard` | Public catalog totals and fictional read-only examples for the portfolio account. |
+| POST `/api/checkout/simulate` | Test order from a validated quote and authenticated customer. Portfolio mode only. |
+| GET/PUT `/api/admin/bundles` | List or record a store-specific manual Micro Center bundle observation. |
+| PUT `/api/admin/orders/:id/costs` | `{procurement,assembly}` actual amounts in cents, or null to clear. |
+| POST `/api/admin/orders/:id/warranty` | `{coverage,expires_on}` for a paid test order. |
 | POST `/api/quote` | `{parts:[{component_id,quantity}],code?}`. Returns estimates, component availability, warnings and purchase eligibility. |
 | GET `/api/account` | Current account or null. |
 | POST `/api/register`, `/api/login` | `{email,password}`. Sets session cookie. |

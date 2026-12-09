@@ -4,6 +4,34 @@ Xodis is a custom PC storefront, configurator and service desk. React and TypeSc
 
 The catalog includes 523 sourced records plus 19 demonstration products and gaming and workstation presets. Imported specifications are separate from retailer offers. Offers in the demonstration catalog are labeled with their source and observation time. Stripe accepts test credentials only and the procurement workflow records administrative approval without transmitting purchases.
 
+## Screenshots
+
+![Xodis homepage, service pathways, and component navigation](docs/screenshots/home.webp)
+
+| Budget wizard | Read-only recruiter dashboard |
+| --- | --- |
+| ![Budget recommendation wizard with sourced specifications](docs/screenshots/wizard.webp) | ![Recruiter dashboard with labeled fictional business examples](docs/screenshots/dashboard.webp) |
+
+## How it works
+
+```mermaid
+flowchart LR
+  Browser -->|UI / JSON| Express
+  Express -->|Query / transaction| PostgreSQL
+  Feed[Authorized feed file] -->|Scheduled ingestion| PostgreSQL
+  Express -->|Secret key in test mode| Stripe[Stripe Test Checkout]
+  Stripe -->|Signed webhook| Express
+  Express -->|Offer and compatibility snapshot| Documents[Quote and invoice PDFs]
+```
+
+The browser shares builds by UUID and keeps comparison selections in session storage. The server recalculates quotes in cents from enabled components, current observations, matching store bundles, compatibility rules, and configured pricing. Assembly cost and procurement totals are retained in the order's pricing snapshot for administrators. PDF quotes and invoices come from server-calculated data.
+
+## Portfolio mode
+
+Set `DEMO_MODE=true`, `SEED_DEMO=true`, and `PORTFOLIO_DEMO=true` on an isolated demo or test database. Open **Your account → Open recruiter demo** for a reserved read-only demo account with fictional financial examples and repair examples. The recruiter dashboard uses public catalog totals and cannot access customer records, real admin routes, or write operations.
+
+To exercise checkout, create a normal demo customer, configure a PC, add it to the cart, and choose **Simulate checkout**. Simulation creates a labeled test order and an invoice without contacting Stripe, sending email, or approving procurement. Leave `PORTFOLIO_DEMO=false` on instances storing customer information. Stripe-hosted checkout, when configured, accepts only `sk_test_` keys.
+
 ## Run with Docker Compose
 
 1. Install Docker Engine with Compose v2. Copy `.env.example` to `.env`.
@@ -21,7 +49,7 @@ npm run db:setup
 npm run dev
 ```
 
-Vite serves the storefront on port 5173 and proxies API calls to Express on port 3000. Run `npm test` and `npm run build` for the unit tests and type-checked bundle. Run `npm run test:integration` against a disposable seeded PostgreSQL database with the bootstrap admin environment variables set. The integration suite creates fixture records. It starts a production-mode server on port 3105 and accepts `XODIS_TEST_ORIGIN` to use an existing test server.
+Vite serves the storefront on port 5173 and proxies API calls to Express on port 3000. Run `npm test` and `npm run build` for the unit tests and type-checked bundle. Run `npm run test:integration` against a disposable seeded PostgreSQL database with the bootstrap admin environment variables set. The integration suite creates fixture records. To run browser tests, use the same disposable database and run `npx playwright install chromium` followed by `npm run test:e2e`. Supply the disposable bootstrap admin credentials to exercise staff pages. It starts a production-mode server on port 3105 and accepts `XODIS_TEST_ORIGIN` to use an existing test server.
 
 ## Stripe and notifications
 
@@ -29,6 +57,7 @@ Set `STRIPE_SECRET_KEY` to your test secret and `STRIPE_WEBHOOK_SECRET` to the s
 
 ## Project documentation
 
+- [Audit, implementation plan, verification and limitations](docs/site-audit.md)
 - [Catalog sources, counts, CSV imports and known gaps](docs/catalog-expansion.md)
 - [Supplier access and licensing research](docs/suppliers.md)
 - [Implementation phases](docs/plan.md)
