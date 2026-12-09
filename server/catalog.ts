@@ -28,3 +28,12 @@ export const facets:Partial<Record<Category,Record<string,string>>> = {
  case:{form:'Form factor',gpu:'GPU clearance (mm)',cooler:'Cooler clearance (mm)',fans:'Fan mounts'},
  air:{height:'Height (mm)',capacity:'Thermal rating (W)'},aio:{radiator:'Radiator (mm)',capacity:'Thermal rating (W)'},fan:{size:'Size (mm)',watts:'Power (W)'},
 }
+
+export const priceBands = {
+  under50:{label:'Under $50',min:0,max:5000},
+  '50to100':{label:'$50–$99.99',min:5000,max:10000},
+  '100to250':{label:'$100–$249.99',min:10000,max:25000},
+  '250to500':{label:'$250–$499.99',min:25000,max:50000},
+  '500to1000':{label:'$500–$999.99',min:50000,max:100000},
+  over1000:{label:'$1,000 and up',min:100000,max:null},
+} as const

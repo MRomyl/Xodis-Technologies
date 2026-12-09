@@ -6,7 +6,8 @@ Requests and responses are JSON unless specified. Errors have an `error` string.
 | --- | --- |
 | GET `/api/health` | Checks database readiness. |
 | GET `/api/catalog` | Categories, suppliers, presets, checkout availability, and component records for optional comma-separated `ids`. |
-| POST `/api/catalog/search` | Paginated full-text and faceted search with an optional build for fit checks. |
+| POST `/api/catalog/search` | Paginated full-text and faceted search with an optional build for fit checks. Manufacturer, supplier, and technical filter values accept arrays. `priceBands` accepts predefined price-range keys. |
+| GET `/api/catalog/filter-options?category=ram` | Available manufacturer and technical checklist values for the selected category. |
 | POST `/api/quote` | `{parts:[{component_id,quantity}],code?}`. Returns estimates, component availability, warnings and purchase eligibility. |
 | GET `/api/account` | Current account or null. |
 | POST `/api/register`, `/api/login` | `{email,password}`. Sets session cookie. |

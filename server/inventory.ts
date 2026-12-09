@@ -1,7 +1,7 @@
 import pg from 'pg'
 import { z } from 'zod'
 import { parse } from 'csv-parse/sync'
-import { categories, facets, type Category, type Part } from './catalog.js'
+import { categories, facets, priceBands, type Category, type Part } from './catalog.js'
 import { compatibility } from './pricing.js'
 import { pool } from './db.js'
 
@@ -39,11 +39,35 @@ export async function upsertComponent(db:pg.PoolClient,row:z.infer<typeof compon
   [row.id,row.category,row.manufacturer,row.model,row.sku,row.name,row.description,row.warranty,JSON.stringify(row.specs),row.image_url,row.image_credit,row.source_url,row.source_name,row.released_on])
 }
 
+const multiSelect=<T extends z.ZodType>(value:T)=>z.union([value,z.array(value).max(250)])
+const selectedValues=<T>(input:T|T[]|undefined):T[]=>input===undefined?[]:Array.isArray(input)?input:[input]
+
+export async function catalogFilterOptions(category?:Category) {
+  const keys=Object.keys(category?facets[category]??{}:{})
+  const {rows}=await pool.query<{key:string;value:string}>(`WITH products AS (
+    SELECT manufacturer,specs FROM components WHERE enabled AND ($1::text IS NULL OR category=$1)
+  ) SELECT DISTINCT key, value FROM (
+    SELECT 'manufacturer' AS key, manufacturer AS value FROM products
+    UNION ALL
+    SELECT spec.key, spec.value #>> '{}' FROM products
+    CROSS JOIN LATERAL jsonb_each(specs) spec
+    WHERE spec.key=ANY($2::text[]) AND jsonb_typeof(spec.value) IN ('string','number','boolean')
+  ) options WHERE length(trim(value)) BETWEEN 1 AND CASE WHEN key='manufacturer' THEN 160 ELSE 100 END`,[category??null,keys])
+  const collator=new Intl.Collator('en',{numeric:true,sensitivity:'base'})
+  const values=new Map<string,Map<string,string>>()
+  for(const row of rows) {
+    const options=values.get(row.key)??new Map<string,string>()
+    options.set(row.value.toLowerCase(),row.value)
+    values.set(row.key,options)
+  }
+  return Object.fromEntries([...values].map(([key,options])=>[key,[...options.values()].sort(collator.compare)]))
+}
+
 export const browseInput=z.object({
-  category:componentInput.shape.category.optional(),q:z.string().trim().max(100).default(''),manufacturer:z.string().trim().max(160).optional(),
-  supplier:catalogId.optional(),min:z.number().int().min(0).max(100000000).optional(),max:z.number().int().min(0).max(100000000).optional(),
+  category:componentInput.shape.category.optional(),q:z.string().trim().max(100).default(''),manufacturer:multiSelect(z.string().trim().min(1).max(160)).optional(),
+  supplier:multiSelect(catalogId).optional(),priceBands:z.array(z.enum(Object.keys(priceBands) as [keyof typeof priceBands,...(keyof typeof priceBands)[]])).max(6).default([]),min:z.number().int().min(0).max(100000000).optional(),max:z.number().int().min(0).max(100000000).optional(),
   stock:z.boolean().default(false),sort:z.enum(['name','price','price-desc','manufacturer','availability','newest','spec']).default('name'),
-  specSort:z.string().max(50).optional(),specs:z.record(z.string(),z.string().max(100)).default({}),page:z.number().int().min(1).max(500).default(1),
+  specSort:z.string().max(50).optional(),specs:z.record(z.string(),multiSelect(z.string().trim().max(100))).default({}),page:z.number().int().min(1).max(500).default(1),
   parts:z.array(z.object({component_id:catalogId,quantity:z.number().int().min(1).max(8)})).max(30).default([]),
   replace:catalogId.optional(),compatible:z.boolean().default(false),
 }).refine(input=>input.min===undefined||input.max===undefined||input.min<=input.max,'Minimum price exceeds maximum')
@@ -56,17 +80,31 @@ export async function browseCatalog(input:z.output<typeof browseInput>,demo:bool
   const param=(value:unknown)=>'$'+values.push(value)
   const where=['c.enabled']
   if(input.replace) where.push('c.id<>'+param(input.replace))
-  const terms=input.q.match(/[\p{L}\p{N}]+/gu)
-  if(terms?.length) where.push(`c.search_document @@ to_tsquery('simple',${param(terms.map(term=>term+':*').join(' & '))})`)
+  if(/[\p{L}\p{N}]/u.test(input.q)) where.push(`c.search_document @@ to_tsquery('simple',
+    (SELECT string_agg(quote_literal(term)||':*',' & ')
+     FROM unnest(tsvector_to_array(to_tsvector('simple',${param(input.q)}))) term))`)
   if(input.category) where.push('c.category='+param(input.category))
-  if(input.manufacturer) where.push('lower(c.manufacturer)=lower('+param(input.manufacturer)+')')
-  for(const [key,value] of Object.entries(input.specs)) if(Object.hasOwn(allowed,key)&&value.trim()) where.push(`lower(c.specs->>${param(key)})=lower(${param(value.trim())})`)
+  const manufacturers=selectedValues(input.manufacturer)
+  if(manufacturers.length) where.push('lower(c.manufacturer)=ANY('+param(manufacturers.map(value=>value.toLowerCase()))+'::text[])')
+  for(const [key,value] of Object.entries(input.specs)) {
+    const selected=selectedValues(value).filter(Boolean)
+    if(Object.hasOwn(allowed,key)&&selected.length) where.push(`lower(c.specs->>${param(key)})=ANY(${param(selected.map(entry=>entry.toLowerCase()))}::text[])`)
+  }
   const offerWhere=["o.component_id=c.id","($1 OR o.source<>'demo')","(o.source<>'authorized' OR o.observed_at>=now()-s.interval_minutes*interval '2 minutes')","(o.supplier_id<>'micro-center' OR o.location=(SELECT micro_center_location FROM store_settings))"]
-  if(input.supplier) offerWhere.push('o.supplier_id='+param(input.supplier))
+  const suppliers=selectedValues(input.supplier)
+  if(suppliers.length) offerWhere.push('o.supplier_id=ANY('+param(suppliers)+'::text[])')
+  if(input.priceBands.length) {
+    const ranges=input.priceBands.map(key=>{
+      const {min,max}=priceBands[key]
+      const lower='o.price>='+param(min)
+      return max===null?lower:`(${lower} AND o.price<${param(max)})`
+    })
+    offerWhere.push('('+ranges.join(' OR ')+')')
+  }
   if(input.min!==undefined) offerWhere.push('o.price>='+param(input.min))
   if(input.max!==undefined) offerWhere.push('o.price<='+param(input.max))
   if(input.stock) offerWhere.push('o.stock>0')
-  if(input.supplier||input.min!==undefined||input.max!==undefined||input.stock) where.push('offer.id IS NOT NULL')
+  if(suppliers.length||input.priceBands.length||input.min!==undefined||input.max!==undefined||input.stock) where.push('offer.id IS NOT NULL')
   const specKey=input.specSort&&Object.hasOwn(allowed,input.specSort)?param(input.specSort):null
   const sorting={name:'c.name',price:'offer.price ASC NULLS LAST','price-desc':'offer.price DESC NULLS LAST',manufacturer:'lower(c.manufacturer),c.name',availability:'offer.stock DESC NULLS LAST',newest:"COALESCE(c.released_on,CASE WHEN c.specs->>'launchYear' ~ '^[0-9]{4}$' THEN make_date((c.specs->>'launchYear')::int,1,1) END) DESC NULLS LAST",spec:specKey?`CASE WHEN jsonb_typeof(c.specs->${specKey}::text)='number' THEN (c.specs->>${specKey})::numeric END DESC NULLS LAST, c.specs->>${specKey} NULLS LAST`:'c.name'}
   const query=`FROM components c LEFT JOIN LATERAL (

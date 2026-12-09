@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import type pg from 'pg'
 import { pool, transaction } from './db.js'
 import { categories, presets, stages, type Settings } from './catalog.js'
-import { browseCatalog,browseInput,componentInput,parseImport,upsertComponent } from './inventory.js'
+import { browseCatalog,browseInput,catalogFilterOptions,componentInput,parseImport,upsertComponent } from './inventory.js'
 import { quote } from './pricing.js'
 import { configuredAdapters, recordObservation, refreshSupplier, startSupplierSync, syncSupplier } from './suppliers.js'
 
@@ -154,6 +154,10 @@ app.get('/api/catalog',async (req,res)=>{
     checkoutEnabled:Boolean(stripe && webhookSecret && demo),stages })
 })
 const catalogCache=new Map<string,{expires:number;result:Awaited<ReturnType<typeof browseCatalog>>}>()
+app.get('/api/catalog/filter-options',async(req,res)=>{
+  const category=componentInput.shape.category.optional().parse(req.query.category)
+  res.set('Cache-Control','public, max-age=30').json(await catalogFilterOptions(category))
+})
 app.post('/api/catalog/search',async (req,res)=>{
   const input=browseInput.parse(req.body)
   const key=JSON.stringify(input),cached=catalogCache.get(key)

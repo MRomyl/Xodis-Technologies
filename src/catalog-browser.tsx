@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { categories,facets,type Category,type Component,type Offer,type Selection } from '../server/catalog.js'
+import { categories,facets,priceBands,type Category,type Component,type Offer,type Selection } from '../server/catalog.js'
 import type { BrowseInput,Fit } from '../server/inventory.js'
 import { api,date,errorText,money } from './api.js'
 
@@ -29,16 +29,45 @@ function Price({offer}:{offer:Offer|null}) {
     {offer.product_url&&<a className="text-link" href={offer.product_url} target="_blank" rel="noreferrer">Supplier listing</a>}
   </div>
 }
+function Checklist<T extends string>({label,options,selected,onChange}:{
+  label:string;options:{value:T;label:string}[];selected?:T|T[];onChange:(values:T[])=>void
+}) {
+  const values=Array.isArray(selected)?selected:selected===undefined?[]:[selected]
+  if(!options.length) return null
+  return <fieldset className="catalog-checklist">
+    <legend>{label}</legend>
+    <div className="catalog-checklist-options">{options.map(option=><label className="checkbox" key={option.value}>
+      <input type="checkbox" checked={values.includes(option.value)} onChange={event=>onChange(
+        event.target.checked?[...values,option.value]:values.filter(value=>value!==option.value)
+      )}/>{option.label}
+    </label>)}</div>
+  </fieldset>
+}
+const checklistOptions=(values:string[]=[])=>values.map(value=>({value,label:value==='true'?'Yes':value==='false'?'No':value}))
+const priceOptions=Object.entries(priceBands).map(([value,band])=>({value:value as keyof typeof priceBands,label:band.label}))
+
 export function CatalogBrowser({category,suppliers,parts,replace,action}:{category?:Category;suppliers:{id:string;name:string}[];parts?:Selection;replace?:string;action:(item:Listing)=>ReactNode}) {
   const [query,setQuery]=useState<BrowseInput>({q:'',page:1,sort:'name',compatible:Boolean(parts)})
   const [mode,setMode]=useState<'grid'|'table'>('grid')
   const [selectedCategory,setSelectedCategory]=useState<Category|undefined>(category)
   const [result,setResult]=useState<Results>()
   const [error,setError]=useState('')
+  const [options,setOptions]=useState<Record<string,string[]>>({})
+  const [optionsError,setOptionsError]=useState('')
+  const [optionsLoading,setOptionsLoading]=useState(true)
   const apply=(update:Partial<BrowseInput>)=>setQuery(previous=>({...previous,page:1,...update}))
   const selected=category??selectedCategory
   const request=JSON.stringify({...query,category:selected,parts,replace})
   const filters=selected?facets[selected]??{}:{}
+  useEffect(()=>{
+    let current=true
+    setOptions({});setOptionsLoading(true);setOptionsError('')
+    void api<Record<string,string[]>>('/catalog/filter-options'+(selected?'?category='+encodeURIComponent(selected):''))
+      .then(value=>{if(current)setOptions(value)})
+      .catch(error=>{if(current)setOptionsError(errorText(error))})
+      .finally(()=>{if(current)setOptionsLoading(false)})
+    return ()=>{current=false}
+  },[selected])
   useEffect(()=>{
     let current=true
     setResult(undefined);setError('')
@@ -64,11 +93,7 @@ export function CatalogBrowser({category,suppliers,parts,replace,action}:{catego
   return <div className="catalog-browser">
     <div className="catalog-filters">
       <label>Search<input type="search" value={query.q??''} placeholder="Name, manufacturer or model" onChange={e=>apply({q:e.target.value})}/></label>
-      {!category&&<label>Category<select value={selected??''} onChange={e=>{setSelectedCategory((e.target.value||undefined) as Category|undefined);apply({specs:{},specSort:undefined})}}><option value="">All categories</option>{Object.entries(categories).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>}
-      <label>Manufacturer<input value={query.manufacturer??''} onChange={e=>apply({manufacturer:e.target.value||undefined})}/></label>
-      <label>Supplier<select value={query.supplier??''} onChange={e=>apply({supplier:e.target.value||undefined})}><option value="">Any supplier</option>{suppliers.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-      <label>Min price ($)<input type="number" min="0" step=".01" onChange={e=>apply({min:e.target.value?Math.round(Number(e.target.value)*100):undefined})}/></label>
-      <label>Max price ($)<input type="number" min="0" step=".01" onChange={e=>apply({max:e.target.value?Math.round(Number(e.target.value)*100):undefined})}/></label>
+      {!category&&<label>Category<select value={selected??''} onChange={e=>{setSelectedCategory((e.target.value||undefined) as Category|undefined);apply({manufacturer:[],specs:{},specSort:undefined,sort:query.sort==='spec'?'name':query.sort})}}><option value="">All categories</option>{Object.entries(categories).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>}
       <label>Sort by<select value={query.sort==='spec'?'spec:'+query.specSort:query.sort} onChange={e=>{
         const [sort,specSort]=e.target.value.split(':');apply({sort:sort as BrowseInput['sort'],specSort})
       }}><option value="name">Product name</option><option value="price">Price low to high</option><option value="price-desc">Price high to low</option><option value="manufacturer">Manufacturer</option><option value="availability">Availability</option><option value="newest">Newest listed release</option>{Object.entries(filters).map(([key,label])=><option key={key} value={'spec:'+key}>{label}</option>)}</select></label>
@@ -78,9 +103,18 @@ export function CatalogBrowser({category,suppliers,parts,replace,action}:{catego
       {parts&&<label className="checkbox"><input type="checkbox" checked={query.compatible??false} onChange={e=>apply({compatible:e.target.checked})}/> Compatible parts only</label>}
       <div className="actions" aria-label="Catalog view">{(['grid','table'] as const).map(view=><button key={view} className="button secondary small" aria-pressed={mode===view} onClick={()=>setMode(view)}>{view==='grid'?'Grid':'Table'}</button>)}</div>
     </div>
-    {Object.keys(filters).length>0&&<details className="catalog-facets"><summary>Technical filters</summary><div className="catalog-filters">
-      {Object.entries(filters).map(([key,label])=><label key={key}>{label}<input value={query.specs?.[key]??''} onChange={e=>apply({specs:{...query.specs,[key]:e.target.value}})} /></label>)}
-    </div></details>}
+    <details className="catalog-facets"><summary>Product filters</summary>{optionsError&&<p className="issue" role="alert">{optionsError}</p>}<div className="catalog-filters">
+      <Checklist label="Manufacturer" options={checklistOptions(options.manufacturer)} selected={query.manufacturer} onChange={manufacturer=>apply({manufacturer})}/>
+      <Checklist label="Supplier" options={suppliers.map(supplier=>({value:supplier.id,label:supplier.name}))} selected={query.supplier} onChange={supplier=>apply({supplier})}/>
+      <Checklist label="Price" options={priceOptions} selected={query.priceBands} onChange={priceBands=>apply({priceBands})}/>
+    </div></details>
+    {Object.keys(filters).length>0&&<details className="catalog-facets"><summary>Technical filters</summary>
+      {optionsLoading?<p className="muted">Loading filter options…</p>:optionsError?<p className="issue" role="alert">{optionsError}</p>:
+        Object.keys(filters).some(key=>options[key]?.length)?<div className="catalog-filters">
+          {Object.entries(filters).map(([key,label])=><Checklist key={key} label={label} options={checklistOptions(options[key])}
+            selected={query.specs?.[key]} onChange={values=>apply({specs:{...query.specs,[key]:values}})}/>)}
+        </div>:<p className="muted">No technical filter values are listed for this category.</p>}
+    </details>}
     {error?<p className="issue" role="alert">{error}</p>:!result?<p className="muted" role="status">Loading products…</p>:<>
       <p className="muted" role="status">{result.total.toLocaleString()} matching products</p>
       {mode==='grid'?<div className="product-grid">{result.items.map(item=><article className="product catalog-product" key={item.id}>

@@ -55,6 +55,12 @@ try {
   const cpuPage=(await request('/catalog/search',{method:'POST',body:{category:'cpu',sort:'spec',specSort:'cores'}})).body
   assert.ok(cpuPage.total>=100)
   assert.equal(cpuPage.items.length,24)
+  const ramFilters=(await request('/catalog/filter-options?category=ram')).body
+  assert.deepEqual(ramFilters.memory,['DDR4','DDR5'])
+  const checklist=(await request('/catalog/search',{method:'POST',body:{category:'ram',manufacturer:['Corsair','G.Skill'],
+    specs:{memory:['DDR4','DDR5'],capacity:['32']},priceBands:['50to100','100to250'],supplier:['demo','best-buy']}})).body
+  assert.deepEqual(new Set(checklist.items.map(item=>item.specs.memory)),new Set(['DDR4','DDR5']))
+  assert.ok(checklist.items.every(item=>item.specs.capacity===32&&item.offer.price>=5000&&item.offer.price<25000))
   const compatible=(await request('/catalog/search',{method:'POST',body:{category:'ram',parts:[{component_id:'b650',quantity:1}],compatible:true,stock:true}})).body
   assert.ok(compatible.items.length)
   assert.ok(compatible.items.every(item=>item.specs.memory==='DDR5'&&item.fit.status==='compatible'))
