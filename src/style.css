@@ -108,6 +108,8 @@ label{display:grid;gap:6px;font-size:14px;font-weight:650}
 .product summary{cursor:pointer;color:var(--muted);font-size:13px}
 .offer{display:block;line-height:1.4}
 .build-section{background:var(--surface);border:1px solid var(--border);border-radius:6px;margin-bottom:7px;overflow:hidden}
+.build-group+.build-group{margin-top:24px}
+.build-group>h2{font-size:21px;margin:0 0 12px;letter-spacing:-.02em}
 .builder-tools{margin:15px 0}
 .save-form,.form{display:grid;gap:14px;align-content:start}
 .form:not(.admin .form){max-width:620px}
@@ -153,7 +155,7 @@ label{display:grid;gap:6px;font-size:14px;font-weight:650}
 
 .build-category,.build-selection{display:flex;align-items:center;gap:10px;padding:12px 14px}
 .build-category svg{color:var(--good);flex:none}
-.build-category h2{font-size:16px;letter-spacing:0;margin:0;flex:1}
+.build-category h3{font-size:16px;letter-spacing:0;margin:0;flex:1}
 .build-selection{border-top:1px solid var(--border);font-size:14px}
 .build-selection span{flex:1}
 .build-selection .icon{flex:none}

@@ -14,7 +14,14 @@ type Saved = { id:string;name:string;shared:boolean;parts:Selection }
 type Order = { id:string;stage:number;total:number;created_at:string;events:{stage:number;created_at:string}[] }
 type View = 'home'|'builder'|'builds'|'components'|'repair'|'support'|'account'|'cart'|'admin'
 const icons = { cpu:Cpu,gpu:Microchip,motherboard:CircuitBoard,ram:Layers,nvme:HardDrive,sata:HardDrive,psu:Power,case:Box,air:Fan,aio:Fan,fan:Fan,os:Monitor,thermal:Fan,accessory:Box,network:CircuitBoard,monitor:Monitor,peripheral:Box }
-const builderCategories: Category[] = ['cpu','gpu','motherboard','ram','nvme','sata','case','psu','air','aio','fan','os','thermal','accessory','network','monitor','peripheral']
+const builderGroups: {id:string;name:string;categories:Category[]}[] = [
+  {id:'core',name:'Core Components',categories:['cpu','motherboard','ram','gpu','psu']},
+  {id:'storage',name:'Storage',categories:['nvme','sata']},
+  {id:'case',name:'Case & Accessories',categories:['case','fan','accessory']},
+  {id:'cooling',name:'CPU Cooling',categories:['air','aio','thermal']},
+  {id:'expansion',name:'Expansion & Networking',categories:['network']},
+  {id:'software',name:'Operating System & Peripherals',categories:['os','monitor','peripheral']},
+]
 const repeatableCategories: Category[] = ['nvme','sata','fan','ram','thermal','accessory','network','monitor','peripheral']
 const landingCategories: Category[] = ['cpu','gpu','motherboard','ram']
 const views: View[] = ['home','builder','builds','components','repair','support','account','cart','admin']
@@ -230,23 +237,26 @@ function App() {
         <button className="button secondary small" onClick={()=>add(item)}>Add to Build</button>}/>}
       {view==='builds'&&<><p className="lead">Start with a complete configuration and customize any component.</p><div className="preset-grid">{catalog?.presets.map(preset=><article className="panel preset" key={preset.name}><div className="preset-art" aria-hidden="true"></div><span className="overline">{preset.kind}</span><h2>{preset.name}</h2><p>{preset.description}</p><button className="button primary" onClick={()=>{setParts(preset.ids.map(component_id=>({component_id,quantity:1})));setSaved(undefined);navigate('builder')}}>Configure {preset.name} <ArrowRight size={16}/></button></article>)}</div>{!catalog?.presets.length&&<Empty>No prebuilt configurations are available.</Empty>}</>}
       {(view==='builder'||view==='cart')&&<div className="split"><div>
-        {view==='builder'?<><p className="lead">Choose your parts. Compatibility and price update as you go.</p>{builderCategories.map(key=>{
-          const Icon=icons[key]
-          const selected=(catalog?.components ?? []).filter(part=>part.category===key)
-            .flatMap(part=>parts.filter(item=>item.component_id===part.id).map(item=>({part,item})))
-          return <section className="build-section" key={key}>
-            <div className="build-category"><Icon size={20}/><h2>{categories[key]}</h2>
-              {(!selected.length||repeatableCategories.includes(key))&&<button className="button secondary small"
-                aria-label={'Choose '+categories[key].toLowerCase()} aria-haspopup="dialog" onClick={()=>setPicker({category:key})}>Choose</button>}
-            </div>
-            {selected.map(({part,item})=><div className="build-selection" key={part.id}>
-              {partImage(part)&&<img src={partImage(part)} alt="" loading="lazy"/>}<span>{part.name}{item.quantity>1&&' × '+item.quantity}</span>
-              <button className="button secondary small" aria-haspopup="dialog" aria-label={'Replace '+part.name}
-                onClick={()=>setPicker({category:key,original:item})}>Replace</button>
-              <button className="icon" aria-label={'Remove one '+part.name} onClick={()=>remove(part.id)}><Minus size={16}/></button>
-            </div>)}
-          </section>
-        })}<div className="actions builder-tools">{parts.length>0&&<button className="button secondary" onClick={()=>exportBuild(parts,saved?.name??'Custom PC')}><Download size={17}/> Export build</button>}</div>
+        {view==='builder'?<><p className="lead">Choose your parts. Compatibility and price update as you go.</p>{builderGroups.map(group=><section className="build-group" key={group.id} aria-labelledby={'build-group-'+group.id}>
+          <h2 id={'build-group-'+group.id}>{group.name}</h2>
+          {group.categories.map(key=>{
+            const Icon=icons[key]
+            const selected=(catalog?.components ?? []).filter(part=>part.category===key)
+              .flatMap(part=>parts.filter(item=>item.component_id===part.id).map(item=>({part,item})))
+            return <section className="build-section" key={key}>
+              <div className="build-category"><Icon size={20}/><h3>{categories[key]}</h3>
+                {(!selected.length||repeatableCategories.includes(key))&&<button className="button secondary small"
+                  aria-label={'Choose '+categories[key].toLowerCase()} aria-haspopup="dialog" onClick={()=>setPicker({category:key})}>Choose</button>}
+              </div>
+              {selected.map(({part,item})=><div className="build-selection" key={part.id}>
+                {partImage(part)&&<img src={partImage(part)} alt="" loading="lazy"/>}<span>{part.name}{item.quantity>1&&' × '+item.quantity}</span>
+                <button className="button secondary small" aria-haspopup="dialog" aria-label={'Replace '+part.name}
+                  onClick={()=>setPicker({category:key,original:item})}>Replace</button>
+                <button className="icon" aria-label={'Remove one '+part.name} onClick={()=>remove(part.id)}><Minus size={16}/></button>
+              </div>)}
+            </section>
+          })}
+        </section>)}<div className="actions builder-tools">{parts.length>0&&<button className="button secondary" onClick={()=>exportBuild(parts,saved?.name??'Custom PC')}><Download size={17}/> Export build</button>}</div>
           {parts.length>0&&(account?<form className="panel save-form" key={saved?.id??'new'} onSubmit={save}><h2>Save configuration</h2><label>Build name<input name="name" maxLength={160} required defaultValue={saved?.name ?? 'My Xodis build'}/></label><label className="checkbox"><input type="checkbox" name="shared" defaultChecked={saved?.shared}/> Create a public share link</label><div className="actions"><button className="button secondary" disabled={busy}>Save build</button>{saved&&<button className="button secondary" value="duplicate" disabled={busy}>Save as a copy</button>}</div>{saved?.shared&&<label>Share link<input readOnly value={location.origin+'/builder?share='+saved.id} onFocus={e=>e.currentTarget.select()}/></label>}</form>:<button className="text-link" onClick={()=>navigate('account')}>Sign in to save and share your build <ArrowRight size={16}/></button>)}
         </>:cart.length?<>{cart.map(item=>{const part=catalog?.components.find(p=>p.id===item.component_id);return <div className="panel cart-row" key={item.component_id}><div><h3>{part?.name ?? item.component_id}</h3><small>Quantity {item.quantity}</small></div><button className="icon" aria-label={'Remove one '+(part?.name??item.component_id)} onClick={()=>remove(item.component_id)}><Minus size={19}/></button></div>})}<button className="text-link" onClick={()=>{setParts(cart);setSaved(undefined);navigate('builder')}}>Edit configuration <ArrowRight size={16}/></button></>:<Empty><p>Your cart is empty.</p><button className="button primary" onClick={()=>navigate('builder')}>Build a PC <ArrowRight size={16}/></button></Empty>}
       </div><aside id="build-summary" className="panel summary"><h2>{view==='cart'?'Order summary':'Build summary'}</h2>
