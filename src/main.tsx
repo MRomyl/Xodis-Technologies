@@ -1,6 +1,6 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ArrowDown, ArrowRight, Box, Check, ChevronDown, CircuitBoard, Cpu, Download, Fan, HardDrive, Layers, Menu, Microchip, Minus, Monitor, Moon, Plus, Power, Search, ShieldCheck, ShoppingBag, Sun, UserRound, Wrench, X, Zap } from 'lucide-react'
+import { ArrowDown, ArrowRight, Box, Check, CircuitBoard, Cpu, Download, Fan, HardDrive, Layers, Menu, Microchip, Minus, Monitor, Moon, Plus, Power, Search, ShieldCheck, ShoppingBag, Sun, UserRound, Wrench, X, Zap } from 'lucide-react'
 import { categories, presets, stages, type Category, type Component, type Offer, type Selection } from '../server/catalog.js'
 import { compatibility, type Quote } from '../server/pricing.js'
 import { Admin } from './admin.js'
@@ -14,6 +14,7 @@ type Order = { id:string;stage:number;total:number;created_at:string;events:{sta
 type View = 'home'|'builder'|'builds'|'components'|'repair'|'support'|'account'|'cart'|'admin'
 const icons = { cpu:Cpu,gpu:Microchip,motherboard:CircuitBoard,ram:Layers,nvme:HardDrive,sata:HardDrive,psu:Power,case:Box,air:Fan,aio:Fan,fan:Fan,os:Monitor }
 const builderCategories: Category[] = ['cpu','gpu','motherboard','ram','nvme','sata','case','psu','air','aio','fan','os']
+const repeatableCategories: Category[] = ['nvme','sata','fan','ram']
 const landingCategories: Category[] = ['cpu','gpu','motherboard','ram']
 const views: View[] = ['home','builder','builds','components','repair','support','account','cart','admin']
 const currentView=()=> {
@@ -27,10 +28,32 @@ function localParts(key:string):Selection {
     return items.filter(item=>item && typeof item.component_id==='string' && Number.isInteger(item.quantity) && item.quantity>=1 && item.quantity<=8)
   } catch { return [] }
 }
+function partImage(part:Component) {
+  return part.image_url??'/parts/'+part.category+'.webp'
+}
 function Logo() {
   return <span className="brand"><span className="logomark"><i/><i/></span><span>XODIS<small>TECHNOLOGIES</small></span></span>
 }
 function Empty({children}:{children:ReactNode}) { return <div className="empty">{children}</div> }
+function PartPicker({title,children,onClose}:{title:string;children:ReactNode;onClose:()=>void}) {
+  const dialog=useRef<HTMLDialogElement>(null)
+  useEffect(()=>{
+    const element=dialog.current
+    element?.showModal()
+    return ()=>element?.close()
+  },[])
+  return <dialog ref={dialog} className="part-picker" aria-labelledby="part-picker-title" onClose={onClose}
+    onClick={event=>{
+      if(event.target!==event.currentTarget) return
+      const bounds=event.currentTarget.getBoundingClientRect()
+      if(event.clientX<bounds.left||event.clientX>bounds.right||event.clientY<bounds.top||event.clientY>bounds.bottom) event.currentTarget.close()
+    }}>
+    <header className="part-picker-header"><h2 id="part-picker-title">{title}</h2>
+      <button className="icon" aria-label="Close parts picker" autoFocus onClick={()=>dialog.current?.close()}><X size={21}/></button>
+    </header>
+    <div className="part-picker-body">{children}</div>
+  </dialog>
+}
 function exportBuild(parts:Selection,name:string) {
   const url=URL.createObjectURL(new Blob([JSON.stringify({name,parts},null,2)],{type:'application/json'}))
   const link=document.createElement('a')
@@ -49,7 +72,8 @@ function App() {
   const [parts,setParts]=useState(()=>localParts('xodis_build'))
   const [cart,setCart]=useState(()=>localParts('xodis_cart'))
   const [saved,setSaved]=useState<Saved>()
-  const [opened,setOpened]=useState<Category|null>('cpu')
+  const [picker,setPicker]=useState<{category:Category;original?:Selection[number]}|null>(null)
+  const [compatibilityFilter,setCompatibilityFilter]=useState(true)
   const [quote,setQuote]=useState<Quote>()
   const [quoteError,setQuoteError]=useState('')
   const [discount,setDiscount]=useState('')
@@ -71,12 +95,12 @@ function App() {
   }
   function navigate(next:View) {
     history.pushState(null,'',next==='home'?'/':'/'+next)
-    setView(next);setMenu(false);setNotice('');setQuote(undefined);setQuoteError('')
+    setView(next);setMenu(false);setPicker(null);setNotice('');setQuote(undefined);setQuoteError('')
     window.scrollTo(0,0)
   }
   useEffect(()=>{
     load()
-    const update=()=>{setView(currentView());setMenu(false);setNotice('')}
+    const update=()=>{setView(currentView());setMenu(false);setPicker(null);setNotice('')}
     window.addEventListener('popstate',update)
     const share=new URL(location.href).searchParams.get('share')
     if(share) void api<Saved>('/builds/'+encodeURIComponent(share)).then(build=>{setParts(build.parts);setSaved(undefined);setView('builder')}).catch(error=>setNotice(errorText(error)))
@@ -100,7 +124,7 @@ function App() {
   function browse(category:Category|'all'='all') {setFilter(category);setSearch('');navigate('components')}
   function add(part:Component) {
     setParts(previous=>{
-      const repeatable=['nvme','sata','fan','ram'].includes(part.category)
+      const repeatable=repeatableCategories.includes(part.category)
       const existing=previous.find(item=>item.component_id===part.id)
       if(existing) return repeatable ? previous.map(item=>item===existing?{...item,quantity:Math.min(8,item.quantity+1)}:item):previous
       const group = (category: Category | undefined) => category === 'air' || category === 'aio' ? 'cooler' : category
@@ -110,7 +134,6 @@ function App() {
       })
       return [...retained,{component_id:part.id,quantity:1}]
     })
-    setOpened(part.category)
     if(view!=='builder') navigate('builder')
   }
   function remove(id:string) {
@@ -153,8 +176,8 @@ function App() {
       form.reset();setNotice(view==='repair'?'Repair request received. Your time is pending confirmation.':'Support request received.')
     })
   }
-  function offerFor(id:string) {
-    return catalog?.offers.filter(offer=>offer.component_id===id&&offer.stock>0)
+  function offerFor(id:string,quantity=1) {
+    return catalog?.offers.filter(offer=>offer.component_id===id&&offer.stock>=quantity)
       .sort((a,b)=>Number(a.source==='demo')-Number(b.source==='demo') || a.price+a.shipping-b.price-b.shipping)[0]
   }
   function alternatives(line:Quote['lines'][number]) {
@@ -179,20 +202,41 @@ function App() {
     if (view==='cart') setCart(update)
     else setParts(update)
   }
-  function componentCard(part:Component,compact=false) {
-    const Icon=icons[part.category],offer=offerFor(part.id)
-    return <article className={'product '+(compact?'compact':'')} key={part.id}>
-      <div className="product-art">{part.image_url?<img src={part.image_url} alt={part.name} loading="lazy"/>:<Icon size={compact?30:54} strokeWidth={1.15}/>}</div>
+  function componentCard(part:Component,action?:ReactNode,quantity=1) {
+    const offer=offerFor(part.id,quantity)
+    return <article className="product" key={part.id}>
+      <div className="product-art"><img src={partImage(part)} alt={part.image_url?part.name:categories[part.category]+' illustration'} loading="lazy"/></div>
       <div className="product-body"><span className="overline">{part.manufacturer} / {categories[part.category]}</span><h3>{part.name}</h3>
-        {part.image_credit&&<small>{part.image_credit}</small>}
-        {!compact&&<><p>{part.description}</p><details><summary>Specifications</summary><dl>{Object.entries(part.specs).map(([key,value])=><div key={key}><dt>{key}</dt><dd>{typeof value==='object'?JSON.stringify(value):String(value)}</dd></div>)}<div><dt>SKU</dt><dd>{part.sku}</dd></div>{part.warranty&&<div><dt>Warranty</dt><dd>{part.warranty}</dd></div>}</dl></details></>}
+        <small>{part.image_url?part.image_credit:categories[part.category]+' illustration'}</small>
+        <p>{part.description}</p><details><summary>Specifications</summary><dl>{Object.entries(part.specs).map(([key,value])=><div key={key}><dt>{key}</dt><dd>{typeof value==='object'?JSON.stringify(value):String(value)}</dd></div>)}<div><dt>SKU</dt><dd>{part.sku}</dd></div>{part.warranty&&<div><dt>Warranty</dt><dd>{part.warranty}</dd></div>}</dl></details>
         {offer?<><strong>{money(offer.price)} {offer.original_price!==null&&offer.original_price>offer.price&&<small><s>{money(offer.original_price)}</s> · {Math.round((1-offer.price/offer.original_price)*100)}% off</small>}</strong>
           <small className="offer">{offer.supplier} · {offer.source==='demo'?'Demo price':offer.source==='manual'?'Manually recorded':'Supplier-reported'} · {date(offer.observed_at)} {offer.location&&' · '+offer.location}</small>
           {offer.product_url&&<a className="text-link" href={offer.product_url} target="_blank" rel="noreferrer">Supplier listing</a>}</>:<small className="offer">No available offer</small>}
       </div>
-      <button className="button secondary small" onClick={()=>add(part)}><Plus size={15}/> Add to build</button>
+      {action ?? <button className="button secondary small" onClick={()=>add(part)}><Plus size={15}/> Add to build</button>}
     </article>
   }
+  const pickerParts=(catalog?.components??[]).flatMap(part=>parts
+    .filter(item=>item.component_id===part.id)
+    .map(item=>({...part,quantity:item.quantity})))
+  const pickerOptions=picker ? (catalog?.components ?? []).flatMap(part=>{
+    if(part.category!==picker.category||part.id===picker.original?.component_id) return []
+    const existing=pickerParts.find(item=>item.id===part.id)?.quantity??0
+    const quantity=existing+(picker.original?.quantity??1)
+    if(!offerFor(part.id,quantity)) return []
+    if(compatibilityFilter) {
+      const rest=pickerParts.filter(item=>item.id!==part.id&&item.id!==picker.original?.component_id&&
+        !(part.category==='air'&&item.category==='aio')&&!(part.category==='aio'&&item.category==='air'))
+      const baseline=compatibility(rest).critical
+      const categoryContext=rest.filter(item=>item.category!==part.category)
+      const candidate={...part,quantity}
+      const newConflicts=compatibility([...rest,candidate]).critical.some(issue=>!baseline.includes(issue))
+      const categoryBaseline=compatibility(categoryContext).critical
+      const candidateConflicts=compatibility([...categoryContext,candidate]).critical.some(issue=>!categoryBaseline.includes(issue))
+      if(newConflicts||candidateConflicts) return []
+    }
+    return [{part,quantity}]
+  }) : []
   const title={home:'',builder:'PC configurator',builds:'Prebuilt PCs',components:'Components',repair:'PC repair',support:'Customer support',account:'Your account',cart:'Shopping cart',admin:'Administration'}
   const nav:[View,string][]=[['builder','PC Builder'],['builds','Prebuilt PCs'],['components','Components'],['repair','Repair Services']]
   return <>
@@ -213,7 +257,7 @@ function App() {
         <h1>Built around<br/> <em>your performance.</em></h1>
         <p>From competitive gaming to demanding creative work, configure a PC around the hardware you want and the way you work.</p>
         <div className="actions"><button className="button primary" onClick={()=>navigate('builder')}>Start your build <ArrowRight size={18}/></button><button className="button secondary" onClick={()=>navigate('builds')}>Explore prebuilt PCs</button></div>
-      </div><div className="hero-art" role="img" aria-label="Custom black desktop PC with green illuminated cooling fans"></div></div></section>
+      </div><div className="hero-art" role="img" aria-label="Custom black desktop PC with blue illuminated cooling fans"></div></div></section>
       <div className="feature-strip"><div className="wrap features"><span><ShieldCheck/> Compatibility checked</span><span><CircuitBoard/> Hand-picked components</span><span><Wrench/> Assembly &amp; support</span><span><Zap/> Power draw estimates</span></div></div>
       <section className="wrap home-section"><div className="section-heading"><div><span className="overline">HARDWARE CATALOG</span><h2>Shop components</h2></div><button className="text-link" onClick={()=>browse()}>View all components <ArrowRight size={16}/></button></div>
         <div className="category-grid">{landingCategories.map(category=>{const Icon=icons[category];return <button key={category} className="category-card" onClick={()=>browse(category)}><Icon size={31} strokeWidth={1.4}/><span>{category==='ram'?'Memory':categories[category]+'s'}</span><ArrowRight size={16}/></button>})}</div>
@@ -225,9 +269,20 @@ function App() {
       {view==='builds'&&<><p className="lead">Start with a complete configuration and customize any component.</p><div className="preset-grid">{catalog?.presets.map(preset=><article className="panel preset" key={preset.name}><div className="preset-art" aria-hidden="true"></div><span className="overline">{preset.kind}</span><h2>{preset.name}</h2><p>{preset.description}</p><button className="button primary" onClick={()=>{setParts(preset.ids.map(component_id=>({component_id,quantity:1})));setSaved(undefined);navigate('builder')}}>Configure {preset.name} <ArrowRight size={16}/></button></article>)}</div>{!catalog?.presets.length&&<Empty>No prebuilt configurations are available.</Empty>}</>}
       {(view==='builder'||view==='cart')&&<div className="split"><div>
         {view==='builder'?<><p className="lead">Choose your parts. Compatibility and price update as you go.</p>{builderCategories.map(key=>{
-          const Icon=icons[key],selected=parts.filter(item=>catalog?.components.find(part=>part.id===item.component_id)?.category===key)
-          return <section className="build-section" key={key}><button className="build-category" onClick={()=>setOpened(opened===key?null:key)} aria-expanded={opened===key}><Icon size={20}/><strong>{categories[key]}</strong><span>{selected.map(item=>catalog?.components.find(part=>part.id===item.component_id)?.name+' × '+item.quantity).join(', ')||'Choose a part'}</span><ChevronDown size={18}/></button>
-            {opened===key&&<div className="build-options">{selected.map(item=><button className="button secondary small" key={item.component_id} onClick={()=>remove(item.component_id)}><Minus size={14}/> Remove {catalog?.components.find(part=>part.id===item.component_id)?.name}</button>)}{catalog?.components.filter(part=>part.category===key).map(part=>componentCard(part,true))}{!catalog?.components.some(part=>part.category===key)&&<Empty>No options are available in this category.</Empty>}</div>}
+          const Icon=icons[key]
+          const selected=(catalog?.components ?? []).filter(part=>part.category===key)
+            .flatMap(part=>parts.filter(item=>item.component_id===part.id).map(item=>({part,item})))
+          return <section className="build-section" key={key}>
+            <div className="build-category"><Icon size={20}/><h2>{categories[key]}</h2>
+              {(!selected.length||repeatableCategories.includes(key))&&<button className="button secondary small"
+                aria-label={'Choose '+categories[key].toLowerCase()} aria-haspopup="dialog" onClick={()=>setPicker({category:key})}>Choose</button>}
+            </div>
+            {selected.map(({part,item})=><div className="build-selection" key={part.id}>
+              <img src={partImage(part)} alt="" loading="lazy"/><span>{part.name}{item.quantity>1&&' × '+item.quantity}</span>
+              <button className="button secondary small" aria-haspopup="dialog" aria-label={'Replace '+part.name}
+                onClick={()=>setPicker({category:key,original:item})}>Replace</button>
+              <button className="icon" aria-label={'Remove one '+part.name} onClick={()=>remove(part.id)}><Minus size={16}/></button>
+            </div>)}
           </section>
         })}<div className="actions builder-tools">{parts.length>0&&<button className="button secondary" onClick={()=>exportBuild(parts,saved?.name??'Custom PC')}><Download size={17}/> Export build</button>}</div>
           {parts.length>0&&(account?<form className="panel save-form" key={saved?.id??'new'} onSubmit={save}><h2>Save configuration</h2><label>Build name<input name="name" maxLength={160} required defaultValue={saved?.name ?? 'My Xodis build'}/></label><label className="checkbox"><input type="checkbox" name="shared" defaultChecked={saved?.shared}/> Create a public share link</label><button className="button secondary" disabled={busy}>Save build</button>{saved?.shared&&<label>Share link<input readOnly value={location.origin+'/builder?share='+saved.id} onFocus={e=>e.currentTarget.select()}/></label>}</form>:<button className="text-link" onClick={()=>navigate('account')}>Sign in to save and share your build <ArrowRight size={16}/></button>)}
@@ -258,6 +313,21 @@ function App() {
       </>)}
       {view==='admin'&&(account?.role==='admin'?<Admin components={catalog?.components??[]} onCatalogChange={reloadCatalog}/>:<Empty><p>Administrator sign-in required.</p><button className="button secondary" onClick={()=>navigate('account')}>Go to account</button></Empty>)}
     </main>}
+    {view==='builder'&&picker&&<PartPicker title={(picker.original?'Replace ':'Choose ')+categories[picker.category].toLowerCase()} onClose={()=>setPicker(null)}>
+      <div className="parts-filter"><label className="checkbox"><input type="checkbox" checked={compatibilityFilter}
+        onChange={event=>setCompatibilityFilter(event.target.checked)}/> Show compatible parts only</label>
+        <small>{compatibilityFilter?'Filtered against your selected hardware.':'Showing all available parts. Checkout still checks compatibility.'}</small>
+      </div>
+      {pickerOptions.length?<div className="product-grid">{pickerOptions.map(({part,quantity})=>componentCard(part,
+        <button className="button secondary small" disabled={quantity>8}
+          aria-label={(picker.original?'Replace with ':'Choose ')+part.name}
+          onClick={event=>{
+            event.currentTarget.closest('dialog')?.close()
+            if(picker.original) replacePart(picker.original.component_id,part.id)
+            else add(part)
+          }}>{quantity>8?'Quantity limit':picker.original?'Replace with this part':'Choose this part'}</button>,
+        quantity))}</div>:<Empty>{compatibilityFilter?'No compatible parts are available. Turn off the compatibility filter to see all options.':'No parts are currently available in this category.'}</Empty>}
+    </PartPicker>}
     <footer><div className="wrap footer-inner"><Logo/><small>© {new Date().getFullYear()} Xodis Technologies</small><button className="text-link" onClick={()=>navigate('support')}>Contact support <ArrowRight size={15}/></button><button className="icon" aria-label="Scroll to top" onClick={()=>window.scrollTo({top:0,behavior:'smooth'})}><ArrowDown className="up" size={19}/></button></div></footer>
   </>
 }
