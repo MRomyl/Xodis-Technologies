@@ -100,20 +100,30 @@ test('staff dashboard sections and order operations render',async({page})=>{
   const email=process.env.ADMIN_EMAIL
   const password=process.env.ADMIN_PASSWORD
   test.skip(!email||!password,'Set disposable database bootstrap admin credentials.')
+  const message='Contact inbox test '+randomUUID()
+  await page.goto('/contact')
+  await page.getByLabel('Email',{exact:true}).fill('inbox-fixture@example.test')
+  await page.getByLabel('Message',{exact:true}).fill(message)
+  await page.getByRole('button',{name:'Submit request'}).click()
+  await expect(page.getByText('Support request received.')).toBeVisible()
   await page.goto('/account')
-  await page.getByLabel('Email',{exact:true}).fill(email!)
+  await page.getByLabel('Email or username',{exact:true}).fill(email!)
   await page.getByLabel('Password',{exact:true}).fill(password!)
   await page.getByRole('button',{name:'Sign in',exact:true}).click()
   await page.getByRole('button',{name:'Admin dashboard'}).click()
   const tabs=[
     ['Orders','Orders'],['Catalog','Catalog statistics'],['Suppliers','Supplier health'],
-    ['Pricing','Pricing settings'],['Service','Repair and support tickets'],['Bundles','Micro Center bundles'],
+    ['Pricing','Pricing settings'],['Service','Repair tickets'],['Contact Messages','Contact messages'],['Bundles','Micro Center bundles'],
     ['Customers','Customers and staff'],['Audit','Audit log'],
   ]
   for(const [tab,heading] of tabs) {
     await page.getByRole('button',{name:tab,exact:true}).click()
     await expect(page.getByRole('heading',{name:heading,exact:true})).toBeVisible()
   }
+  await page.getByRole('button',{name:'Contact Messages',exact:true}).click()
+  await expect(page.getByText(message,{exact:true})).toBeVisible()
+  await page.getByRole('button',{name:'Service',exact:true}).click()
+  await expect(page.getByText(message,{exact:true})).toHaveCount(0)
   await page.getByRole('button',{name:'Pricing',exact:true}).click()
   await expect(page.getByLabel('Estimated assembly cost (cents)')).toBeVisible()
   await page.getByRole('button',{name:'Bundles',exact:true}).click()

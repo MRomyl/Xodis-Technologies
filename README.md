@@ -32,6 +32,8 @@ Set `DEMO_MODE=true`, `SEED_DEMO=true`, and `PORTFOLIO_DEMO=true` on an isolated
 
 To exercise checkout, create a normal demo customer, configure a PC, add it to the cart, and choose **Simulate checkout**. Simulation creates a labeled test order and an invoice without contacting Stripe, sending email, or approving procurement. Leave `PORTFOLIO_DEMO=false` on instances storing customer information. Stripe-hosted checkout, when configured, accepts only `sk_test_` keys.
 
+Contact Us submissions are recorded in the staff dashboard under **Contact Messages**. The local demo can use a separately provisioned username login over loopback. Deployed instances use the regular administrator account configured during bootstrap.
+
 ## Run with Docker Compose
 
 1. Install Docker Engine with Compose v2. Copy `.env.example` to `.env`.

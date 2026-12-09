@@ -243,3 +243,5 @@ body:has(.part-picker[open]){overflow:hidden}
 .business-order{align-items:start}
 .business-order details{width:100%}
 .business-order details form{padding-top:12px}
+
+.contact-message-body{white-space:pre-wrap;overflow-wrap:anywhere}

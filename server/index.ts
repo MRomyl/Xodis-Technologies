@@ -25,6 +25,8 @@ const demo = process.env.DEMO_MODE !== 'false'
 const portfolio=demo&&process.env.PORTFOLIO_DEMO==='true'
 const adapters = configuredAdapters()
 const origin = new URL(process.env.PUBLIC_URL ?? 'http://localhost:5173').origin
+const localAdminLogin=portfolio&&['127.0.0.1','::1'].includes(bindHost)&&
+  ['localhost','127.0.0.1','[::1]'].includes(new URL(origin).hostname)
 const stripeKey = process.env.STRIPE_SECRET_KEY
 if (stripeKey && !stripeKey.startsWith('sk_test_')) throw Error('Stripe test credentials are required.')
 const stripe = stripeKey ? new Stripe(stripeKey,{ timeout: 15000, maxNetworkRetries: 1 }) : undefined
@@ -49,10 +51,14 @@ const offerInput = z.object({ component_id: componentId, supplier_id: componentI
   product_url: httpsUrl.nullable().default(null), ships:z.boolean().nullable().default(null) })
 type Account = { id: string; email: string; role: 'customer'|'admin'|'demo-admin' }
 const cookieToken = (req: Request) => /(?:^|;\s*)xodis_session=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie ?? '')?.[1]
+function canUseLocalAdmin(req:Request) {
+  return localAdminLogin&&!req.headers['x-forwarded-for']&&!req.headers.forwarded&&
+    ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress??'')
+}
 async function account(req: Request): Promise<Account | null> {
   const token = cookieToken(req)
   if (!token) return null
-  const { rows } = await pool.query('SELECT a.id,a.email,a.role FROM sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token_hash=$1 AND s.expires_at>now()',[tokenHash(token)])
+  const { rows } = await pool.query('SELECT a.id,a.email,a.role FROM sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token_hash=$1 AND s.expires_at>now() AND (a.username IS NULL OR $2)',[tokenHash(token),canUseLocalAdmin(req)])
   return rows[0] ?? null
 }
 async function user(req: Request, admin = false) {
@@ -151,16 +157,22 @@ const authLimit = rateLimit({ windowMs:600000,limit:20,message:{ error:'Try agai
 app.get('/api/account',async (req,res)=>res.json(await account(req)))
 app.post('/api/register',authLimit,async (req,res)=>{
   const input=credentials.parse(req.body)
-  if(input.email==='portfolio-admin@example.invalid') fail(409,'This email is reserved.')
+  if(['portfolio-admin@example.invalid','local-admin@example.invalid'].includes(input.email)) fail(409,'This email is reserved.')
   const { rows:[current] } = await pool.query('INSERT INTO accounts(email,password_hash) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING id,email,role',[input.email,await hash(input.password)])
   if (!current) fail(409,'This email is already registered.')
   await login(req,res,current)
 })
 const fallbackHash = hash(randomBytes(32))
 app.post('/api/login',authLimit,async (req,res)=>{
-  const input=credentials.parse(req.body)
-  const { rows:[found] } = await pool.query('SELECT * FROM accounts WHERE email=$1',[input.email])
-  if (!await verify(found?.password_hash ?? await fallbackHash,input.password) || !found || found.role==='demo-admin') fail(401,'Check your email and password.')
+  const input=z.object({email:z.string().trim().min(1).max(254).transform(value=>value.toLowerCase()),password:z.string().min(1).max(128)}).parse(req.body)
+  const username=canUseLocalAdmin(req)&&/^[a-z0-9][a-z0-9_-]{2,31}$/.test(input.email)
+  const accountQuery=username
+    ?"SELECT * FROM accounts WHERE username=$1 AND role='admin'"
+    :"SELECT * FROM accounts WHERE email=$1 AND username IS NULL"
+  const { rows:[found] }=await pool.query(accountQuery,[input.email])
+  if(!await verify(found?.password_hash??await fallbackHash,input.password)||!found||found.role==='demo-admin') {
+    fail(401,'Check your sign-in details.')
+  }
   await login(req,res,{ id:found.id,email:found.email,role:found.role })
 })
 app.post('/api/demo/login',authLimit,async(req,res)=>{
@@ -188,7 +200,7 @@ app.get('/api/catalog',async (req,res)=>{
   const allIds=[...new Set([...ids,...presets.flatMap(preset=>preset.ids),...bundles.flatMap(bundle=>[bundle.cpu_id,bundle.motherboard_id,bundle.ram_id])])]
   const { rows:components }=await pool.query('SELECT * FROM components WHERE id=ANY($1::text[]) ORDER BY category,name',[allIds])
   const {rows:suppliers}=await pool.query("SELECT id,name FROM suppliers WHERE ($1 OR id<>'demo') ORDER BY name",[demo])
-  res.json({components,suppliers,bundles,categories,presets:presets.filter(preset=>preset.ids.every(id=>components.some(part=>part.id===id&&part.enabled))),demo,portfolio,
+  res.json({components,suppliers,bundles,categories,presets:presets.filter(preset=>preset.ids.every(id=>components.some(part=>part.id===id&&part.enabled))),demo,portfolio,localAdminLogin,
     checkoutEnabled:Boolean(stripe && webhookSecret && demo),stages })
 })
 const catalogCache=new Map<string,{expires:number;result:Awaited<ReturnType<typeof browseCatalog>>}>()
@@ -368,7 +380,10 @@ app.get('/api/admin',async (_req,res)=>{
       FROM orders o JOIN accounts a ON a.id=o.account_id LEFT JOIN purchase_reviews p ON p.order_id=o.id ORDER BY o.created_at DESC LIMIT 100`),
     pool.query("SELECT id,email,role,created_at FROM accounts ORDER BY created_at DESC LIMIT 100"),
     pool.query(`SELECT t.*,(SELECT COALESCE(jsonb_agg(jsonb_build_object('status',e.status,'note',e.note,'created_at',e.created_at) ORDER BY e.id),'[]')
-      FROM repair_events e WHERE e.ticket_id=t.id) events FROM service_requests t ORDER BY t.created_at DESC LIMIT 100`),
+      FROM repair_events e WHERE e.ticket_id=t.id) events
+      FROM ((SELECT * FROM service_requests WHERE kind='repair' ORDER BY created_at DESC,id LIMIT 100)
+        UNION ALL (SELECT * FROM service_requests WHERE kind='support' ORDER BY created_at DESC,id LIMIT 100)) t
+      ORDER BY t.created_at DESC,t.id`),
     pool.query('SELECT * FROM suppliers ORDER BY name'),
     pool.query('SELECT * FROM audit_log ORDER BY id DESC LIMIT 100'),
     pool.query(`SELECT COALESCE(sum((quote->>'total')::integer),0)::text revenue,
@@ -598,7 +613,7 @@ if (production) {
       .replace(/<meta name="description" content="[^"]*">/,()=>'<meta name="description" content="'+description+'">')
       .replace('</head>',()=>'<link rel="canonical" href="'+escapeHtml(origin+'/products/'+id.data)+'"></head>'))
   })
-  app.get(['/','/builder','/builds','/components','/repair','/support','/account','/cart','/admin','/compare'],(_req,res)=>res.sendFile(assets+'index.html'))
+  app.get(['/','/builder','/builds','/components','/repair','/support','/contact','/account','/cart','/admin','/compare'],(_req,res)=>res.sendFile(assets+'index.html'))
   app.get('/{*path}',(_req,res)=>res.status(404).sendFile(assets+'index.html'))
 }
 app.use((error:Error & { status?:number;code?:string },_req:Request,res:Response,_next:express.NextFunction)=>{

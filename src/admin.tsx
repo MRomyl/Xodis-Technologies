@@ -7,13 +7,13 @@ type AdminData = {
   analytics:{ revenue:string;profit:string;paid_orders:number }
   orders:{id:string;stage:number;email:string;paid_at:string|null;approved_at:string|null;total:number;profit:number;procurement:number;assembly_cost:number|null;actual_procurement:number|null;actual_assembly:number|null;updated_profit:number;payment_mode:string}[]
   customers:{id:string;email:string;role:string;created_at:string}[]
-  services:{id:string;kind:string;email:string;message:string;status:string;preferred_at:string|null;events:{status:string;note:string;created_at:string}[]}[]
+  services:{id:string;kind:string;email:string;message:string;status:string;preferred_at:string|null;created_at:string;events:{status:string;note:string;created_at:string}[]}[]
   suppliers:{id:string;name:string;interval_minutes:number;last_success:string|null;last_error:string|null}[]
   logs:{id:string;action:string;record:string;created_at:string}[]
   discounts:{code:string;bps:number;active:boolean}[]
 }
 type History = {id:string;offer_id:string;override_price:number|null;price:number;stock:number;supplier:string;sku:string;location:string;source:string;observed_at:string}
-const sections=['Orders','Catalog','Suppliers','Pricing','Service','Bundles','Customers','Audit'] as const
+const sections=['Orders','Catalog','Suppliers','Pricing','Service','Contact Messages','Bundles','Customers','Audit'] as const
 export function Admin({onCatalogChange}:{onCatalogChange:()=>Promise<void>}) {
   const [data,setData]=useState<AdminData>()
   const [tab,setTab]=useState<typeof sections[number]>('Orders')
@@ -162,17 +162,20 @@ export function Admin({onCatalogChange}:{onCatalogChange:()=>Promise<void>}) {
         <label>Observation (local date and time)<input name="observed_at" required type="datetime-local"/></label>
         <label className="checkbox"><input type="checkbox" name="enabled" defaultChecked={bundles.find(bundle=>bundle.id===bundleId)?.enabled??true}/> Enabled</label>
       </fieldset><button className="button primary" disabled={busy}>Save bundle</button></form>}
-    {tab==='Service'&&<section className="panel"><h2>Repair and support tickets</h2>{data.services.length?data.services.map(item=><article className="admin-record business-order" key={item.id}>
-      <div><strong>{item.kind} · {item.email}</strong><p>{item.message}</p><small>Ticket {item.id}{item.preferred_at&&' · Requested '+date(item.preferred_at)}</small></div>
+    {(tab==='Service'||tab==='Contact Messages')&&<section className="panel">
+      <h2>{tab==='Service'?'Repair tickets':'Contact messages'}</h2>
+      {!data.services.some(item=>item.kind===(tab==='Service'?'repair':'support'))&&<p className="muted">{tab==='Service'?'No repair tickets yet.':'No contact messages yet.'}</p>}
+      {data.services.filter(item=>item.kind===(tab==='Service'?'repair':'support')).map(item=><article className="admin-record business-order" key={item.id}>
+      <div><strong>{item.email}</strong><p className="contact-message-body">{item.message}</p><small>Received {date(item.created_at)} · Ticket {item.id}{item.preferred_at&&' · Requested '+date(item.preferred_at)}</small></div>
       <details><summary>Updates ({item.events.length}) · {item.status}</summary><ul>{item.events.map((event,index)=><li key={index}>{event.status} · {date(event.created_at)}{event.note&&' · '+event.note}</li>)}</ul>
         <form className="form" onSubmit={event=>{
           event.preventDefault()
           const fields=new FormData(event.currentTarget)
           void action(()=>api('/admin/service/'+item.id,'PUT',Object.fromEntries(fields)),'Ticket updated.')
-        }}><label>Status<select name="status" defaultValue={item.status}>{['new','confirmed','diagnosing','awaiting-parts','ready','closed'].map(status=><option key={status} value={status}>{status}</option>)}</select></label>
+        }}><label>Status<select name="status" defaultValue={item.status}>{(item.kind==='repair'?['new','confirmed','diagnosing','awaiting-parts','ready','closed']:['new','confirmed','closed']).map(status=><option key={status} value={status}>{status}</option>)}</select></label>
           <label>Customer-visible update<textarea name="note" maxLength={1000}/></label>
           <button className="button secondary small" disabled={busy}>Update ticket</button></form></details>
-    </article>):<p className="muted">No requests yet.</p>}</section>}
+    </article>)}</section>}
     {tab==='Customers'&&<section className="panel"><h2>Customers and staff</h2>{data.customers.map(customer=><div className="admin-record" key={customer.id}><strong>{customer.email}</strong><span>{customer.role} · {date(customer.created_at)}</span></div>)}</section>}
     {tab==='Audit'&&<section className="panel"><h2>Audit log</h2>{data.logs.length?data.logs.map(log=><div className="admin-record" key={log.id}><div><strong>{log.action}</strong><p>{log.record}</p></div><small>{date(log.created_at)}</small></div>):<p className="muted">No administrative changes recorded.</p>}</section>}
     </>}

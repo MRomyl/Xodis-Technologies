@@ -14,7 +14,7 @@ const Admin=lazy(()=>import('./admin.js').then(({Admin})=>({default:Admin})))
 const Recommendations=lazy(()=>import('./recommendations.js').then(({Recommendations})=>({default:Recommendations})))
 
 type Account = {id:string;email:string;role:'customer'|'admin'|'demo-admin'}
-type Catalog = { components:Component[];bundles:SupplierBundle[];suppliers:{id:string;name:string}[];presets:typeof presets;demo:boolean;portfolio:boolean;checkoutEnabled:boolean }
+type Catalog = { components:Component[];bundles:SupplierBundle[];suppliers:{id:string;name:string}[];presets:typeof presets;demo:boolean;portfolio:boolean;localAdminLogin?:boolean;checkoutEnabled:boolean }
 type Saved = { id:string;name:string;shared:boolean;parts:Selection }
 type Order = { id:string;stage:number;total:number;created_at:string;paid_at?:string;payment_mode?:string;events:{stage:number;created_at:string}[] }
 type View = 'home'|'builder'|'builds'|'components'|'repair'|'support'|'account'|'cart'|'admin'|'products'|'compare'|'not-found'
@@ -33,6 +33,7 @@ const views: View[] = ['home','builder','builds','components','repair','support'
 const currentView=()=> {
   const [segment,id,...rest]=location.pathname.split('/').filter(Boolean)
   if(!segment) return 'home'
+  if(segment==='contact'&&!id) return 'support'
   if(segment==='products'&&id&&!rest.length) return 'products'
   return !id&&segment!=='products'&&views.includes(segment as View)?segment as View:'not-found'
 }
@@ -240,7 +241,7 @@ function App() {
     if (view==='cart') setCart(update)
     else setParts(update)
   }
-  const title={home:'',builder:'PC configurator',builds:'Prebuilt PCs',components:'Components',repair:'PC repair',support:'Customer support',account:'Your account',cart:'Shopping cart',admin:'Administration',products:'Product details',compare:'Compare components','not-found':'Page not found'}
+  const title={home:'',builder:'PC configurator',builds:'Prebuilt PCs',components:'Components',repair:'PC repair',support:'Contact Us',account:'Your account',cart:'Shopping cart',admin:'Administration',products:'Product details',compare:'Compare components','not-found':'Page not found'}
   const nav:[View,string][]=[['builder','PC Builder'],['builds','Prebuilt PCs'],['components','Components'],['repair','Repair Services']]
   return <>
     <a href="#main-content" className="skip-link">Skip to content</a>
@@ -366,7 +367,7 @@ function App() {
       {view==='cart'&&catalog?.portfolio&&<p className="muted">Simulation creates a test order. It does not submit a payment or notify a supplier.</p>}
       {view==='account'&&catalog?.portfolio&&!account&&<div className="panel portfolio-login"><p>Explore the recruiter dashboard with a read-only demo account.</p>
         <button className="button secondary" disabled={busy} onClick={()=>void run(async()=>{setAccount(await api<Account>('/demo/login','POST'));navigate('admin')})}>Open recruiter demo</button></div>}
-      {view==='account'&&(!account?<form className="panel form" onSubmit={authenticate}><h2>{register?'Create an account':'Sign in'}</h2><label>Email<input name="email" type="email" autoComplete="email" required/></label><label>Password<input name="password" type="password" minLength={12} maxLength={128} autoComplete={register?'new-password':'current-password'} required/></label><button className="button primary" disabled={busy}>{register?'Register':'Sign in'} <ArrowRight size={17}/></button><button type="button" className="text-link" onClick={()=>setRegister(!register)}>{register?'Already registered? Sign in':'Create an account'}</button></form>:<>
+      {view==='account'&&(!account?<form className="panel form" onSubmit={authenticate}><h2>{register?'Create an account':'Sign in'}</h2><label>{register||!catalog?.localAdminLogin?'Email':'Email or username'}<input name="email" type={register||!catalog?.localAdminLogin?'email':'text'} autoComplete={register?'email':'username'} autoCapitalize="none" required/></label><label>Password<input name="password" type="password" minLength={register?12:undefined} maxLength={128} autoComplete={register?'new-password':'current-password'} required/></label><button className="button primary" disabled={busy}>{register?'Register':'Sign in'} <ArrowRight size={17}/></button><button type="button" className="text-link" onClick={()=>setRegister(!register)}>{register?'Already registered? Sign in':'Create an account'}</button></form>:<>
         {location.search.includes('checkout=success')&&<p className="notice">Stripe returned you to Xodis. Payment confirmation appears here after webhook processing.</p>}
         {location.search.includes('checkout=simulation')&&<p className="notice" role="status">Simulated checkout complete. No payment was taken.</p>}
         <div className="panel account-bar"><strong>{account.email}</strong><div className="actions">{cart.length>0&&<button className="button secondary small" onClick={()=>navigate('cart')}>Return to cart</button>}{account.role!=='customer'&&<button className="button secondary small" onClick={()=>navigate('admin')}>Admin dashboard</button>}<button className="button secondary small" onClick={()=>void run(async()=>{await api('/logout','POST');setAccount(null);setOrders([]);setBuilds([])})}>Sign out</button></div></div>
@@ -394,7 +395,7 @@ function App() {
           }}>{conflict?'Remove current cooler first':count>8?'Quantity limit':picker.original?'Replace with this part':'Add to Build'}</button>
       }}/>
     </PartPicker>}
-    <footer><div className="wrap footer-inner"><Logo/><small>© {new Date().getFullYear()} Xodis Technologies</small><button className="text-link" onClick={()=>navigate('support')}>Contact support <ArrowRight size={15}/></button><button className="icon" aria-label="Scroll to top" onClick={()=>window.scrollTo({top:0,behavior:'smooth'})}><ArrowDown className="up" size={19}/></button></div></footer>
+    <footer><div className="wrap footer-inner"><Logo/><small>© {new Date().getFullYear()} Xodis Technologies</small><button className="text-link" onClick={()=>navigate('support','/contact')}>Contact Us <ArrowRight size={15}/></button><button className="icon" aria-label="Scroll to top" onClick={()=>window.scrollTo({top:0,behavior:'smooth'})}><ArrowDown className="up" size={19}/></button></div></footer>
   </>
 }
 createRoot(document.getElementById('root')!).render(<App/>)
