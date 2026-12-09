@@ -1,0 +1,70 @@
+import { useEffect, useState, type FormEvent } from 'react'
+import { api, date, errorText, money } from './api.js'
+import { stages, type Component, type Settings } from '../server/catalog.js'
+
+type AdminData = {
+  settings:Settings
+  analytics:{ revenue:string;profit:string;paid_orders:number }
+  orders:{id:string;stage:number;email:string;paid_at:string|null;approved_at:string|null;total:number}[]
+  customers:{id:string;email:string;role:string;created_at:string}[]
+  services:{id:string;kind:string;email:string;message:string;status:string;preferred_at:string|null}[]
+  suppliers:{id:string;name:string;interval_minutes:number;last_success:string|null;last_error:string|null}[]
+  logs:{id:string;action:string;record:string;created_at:string}[]
+  discounts:{code:string;bps:number;active:boolean}[]
+}
+type History = {id:string;price:number;stock:number;supplier:string;sku:string;location:string;source:string;observed_at:string}
+const sections=['Orders','Catalog','Suppliers','Pricing','Service','Customers','Audit'] as const
+export function Admin({components,onCatalogChange}:{components:Component[];onCatalogChange:()=>Promise<void>}) {
+  const [data,setData]=useState<AdminData>()
+  const [tab,setTab]=useState<typeof sections[number]>('Orders')
+  const [status,setStatus]=useState('')
+  const [busy,setBusy]=useState(false)
+  const [component,setComponent]=useState('')
+  const [history,setHistory]=useState<History[]>([])
+  const [editing,setEditing]=useState('')
+  const editRecord=components.find(part=>part.id===editing)
+  const [offerText,setOfferText]=useState(JSON.stringify([{ component_id:'r7600',supplier_id:'micro-center',sku:'example',location:'Set your store',price:17900,shipping:0,stock:0 }],null,2))
+  const reload=()=>api<AdminData>('/admin').then(setData)
+  useEffect(()=>{void reload().catch(error=>setStatus(errorText(error)))},[])
+  async function action(work:()=>Promise<unknown>,message='Saved.') {
+    setBusy(true);setStatus('')
+    try {await work();await reload();setStatus(message)}catch(error){setStatus(errorText(error))}finally{setBusy(false)}
+  }
+  function submitSettings(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const form=new FormData(event.currentTarget)
+    const numeric=(key:string)=>Number(form.get(key))
+    void action(async()=>{
+      await api('/admin/settings','PUT',{markup_bps:numeric('markup_bps'),assembly:numeric('assembly'),shipping:numeric('shipping'),tax_bps:numeric('tax_bps'),minimum_margin_bps:numeric('minimum_margin_bps'),micro_center_location:form.get('micro_center_location')})
+      await onCatalogChange()
+    })
+  }
+  function saveComponent(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const value=new FormData(event.currentTarget).get('json')
+    void action(async()=>{await api('/admin/components','PUT',JSON.parse(String(value)));await onCatalogChange()})
+  }
+  function showHistory(id:string) {
+    setComponent(id);setHistory([]);setStatus('')
+    if(id) void api<History[]>('/admin/history/'+id).then(setHistory).catch(error=>setStatus(errorText(error)))
+  }
+  const selectedHistory=history.length?history.filter(row=>[row.supplier,row.sku,row.location].join('|')===[history[0].supplier,history[0].sku,history[0].location].join('|')).reverse():[]
+  const low=Math.min(...selectedHistory.map(item=>item.price))
+  const range=Math.max(...selectedHistory.map(item=>item.price))-low || 1
+  return <div className="admin">
+    {status&&<p className="notice" role="status">{status}</p>}
+    {!data?<p className="muted">{status?'Dashboard unavailable.':'Loading dashboard…'}</p>:<>
+    <div className="metrics"><div className="panel"><small>Test revenue</small><h2>{money(Number(data.analytics.revenue))}</h2></div><div className="panel"><small>Estimated test profit</small><h2>{money(Number(data.analytics.profit))}</h2></div><div className="panel"><small>Paid test orders</small><h2>{data.analytics.paid_orders}</h2></div></div>
+    <div className="tabs" aria-label="Dashboard sections">{sections.map(name=><button className={name===tab?'active':''} key={name} onClick={()=>{setTab(name);setStatus('')}}>{name}</button>)}</div>
+    {tab==='Orders'&&<section className="panel"><h2>Orders</h2>{data.orders.length?data.orders.map(order=><article className="admin-record" key={order.id}><div><strong>{order.email}</strong><p>{order.id} · {money(order.total)} · {stages[order.stage]}</p>{order.approved_at&&<small>Test procurement approved {date(order.approved_at)}</small>}</div><div className="actions">{order.paid_at&&order.stage===1&&!order.approved_at&&<button className="button secondary small" disabled={busy} onClick={()=>void action(()=>api('/admin/orders/'+order.id+'/approve','POST'),'Test procurement approved.')}>Approve test procurement</button>}{order.paid_at&&order.stage<9&&(order.stage>1||order.approved_at)&&<button className="button secondary small" disabled={busy} onClick={()=>void action(()=>api('/admin/orders/'+order.id+'/advance','POST',{stage:order.stage}))}>Mark {stages[order.stage+1].toLowerCase()}</button>}</div></article>):<p className="muted">No orders yet.</p>}</section>}
+    {tab==='Pricing'&&<div className="admin-grid"><form className="panel form" onSubmit={submitSettings}><h2>Pricing settings</h2>{([['markup_bps','Markup (basis points)'],['assembly','Assembly fee (cents)'],['shipping','Shipping (cents)'],['tax_bps','Estimated tax (basis points)'],['minimum_margin_bps','Minimum margin (basis points)']] as const).map(([key,label])=><label key={key}>{label}<input name={key} type="number" min={0} required defaultValue={data.settings[key]}/></label>)}<label>Preferred Micro Center location<input name="micro_center_location" maxLength={160} defaultValue={data.settings.micro_center_location}/></label><button className="button primary" disabled={busy}>Save settings</button></form><form className="panel form" onSubmit={event=>{event.preventDefault();const form=new FormData(event.currentTarget);void action(()=>api('/admin/discounts','PUT',{code:String(form.get('code')).toUpperCase(),bps:Number(form.get('bps')),active:form.has('active')}))}}><h2>Discount codes</h2>{data.discounts.map(code=><p key={code.code}>{code.code} · {code.bps/100}% · {code.active?'Active':'Inactive'}</p>)}<label>Code<input name="code" required maxLength={32}/></label><label>Discount (basis points)<input name="bps" type="number" min={1} max={5000} required/></label><label className="checkbox"><input name="active" type="checkbox" defaultChecked/>Active</label><button className="button secondary" disabled={busy}>Save discount</button></form></div>}
+    {tab==='Catalog'&&<div className="admin-grid"><form className="panel form" onSubmit={saveComponent}><h2>Component catalog</h2><label>Component<select value={editing} onChange={e=>setEditing(e.target.value)}><option value="">New component</option>{components.map(part=><option value={part.id} key={part.id}>{part.name}</option>)}</select></label><label>Component JSON<textarea key={editing} name="json" rows={13} required defaultValue={JSON.stringify(editRecord??{id:'new-part',category:'fan',manufacturer:'Manufacturer',model:'Model',name:'Component name',sku:'SKU',specs:{size:120,watts:3}},null,2)}/></label><button className="button primary" disabled={busy}>Save component</button></form>
+      <section className="panel form"><h2>Price and stock history</h2><label>Component<select value={component} onChange={event=>showHistory(event.target.value)}><option value="">Choose component</option>{components.map(part=><option key={part.id} value={part.id}>{part.name}</option>)}</select></label>{component&&(history.length?<><div className="bars" aria-label={'Observed prices for '+history[0].supplier}>{selectedHistory.slice(-20).map(row=><span key={row.id} style={{height:(12+(row.price-low)/range*88)+'%'}} title={money(row.price)+' on '+date(row.observed_at)}/>)}</div>{history.slice(0,20).map(row=><p key={row.id}>{row.supplier} · {money(row.price)} · Stock {row.stock} · {row.source} <small>{date(row.observed_at)}</small></p>)}</>:<p>No observations loaded.</p>)}</section></div>}
+    {tab==='Suppliers'&&<div className="admin-grid"><section className="panel"><h2>Supplier health</h2>{data.suppliers.map(supplier=><form className="admin-record supplier-row" key={supplier.id} onSubmit={e=>{e.preventDefault();const interval=Number(new FormData(e.currentTarget).get('interval'));void action(()=>api('/admin/suppliers/'+supplier.id,'PUT',{interval_minutes:interval}))}}><div><strong>{supplier.name}</strong><p>{supplier.last_error??(supplier.last_success?'Synced '+date(supplier.last_success):'No authorized sync recorded')}</p></div><label>Minutes<input name="interval" type="number" min={5} max={1440} defaultValue={supplier.interval_minutes} required/></label><button className="button secondary small" disabled={busy}>Save</button></form>)}</section>
+    <form className="panel form" onSubmit={e=>{e.preventDefault();void action(async()=>{await api('/admin/offers','PUT',JSON.parse(offerText));await onCatalogChange()},'Manual offers imported.')}}><h2>Import manual offers</h2><p className="muted">Provide a JSON array. Prices and shipping use cents. Reuse the supplier, SKU and location to update an offer.</p><label>Offers JSON<textarea rows={14} required value={offerText} onChange={e=>setOfferText(e.target.value)}/></label><button className="button primary" disabled={busy}>Import offers</button></form></div>}
+    {tab==='Service'&&<section className="panel"><h2>Service requests</h2>{data.services.length?data.services.map(item=><article className="admin-record" key={item.id}><div><strong>{item.kind} · {item.email}</strong><p>{item.message}</p>{item.preferred_at&&<small>Requested {date(item.preferred_at)}</small>}</div><label>Status<select value={item.status} disabled={busy} onChange={e=>void action(()=>api('/admin/service/'+item.id,'PUT',{status:e.target.value}))}><option value="new">New</option><option value="confirmed">Confirmed</option><option value="closed">Closed</option></select></label></article>):<p className="muted">No requests yet.</p>}</section>}
+    {tab==='Customers'&&<section className="panel"><h2>Customers and staff</h2>{data.customers.map(customer=><div className="admin-record" key={customer.id}><strong>{customer.email}</strong><span>{customer.role} · {date(customer.created_at)}</span></div>)}</section>}
+    {tab==='Audit'&&<section className="panel"><h2>Audit log</h2>{data.logs.length?data.logs.map(log=><div className="admin-record" key={log.id}><div><strong>{log.action}</strong><p>{log.record}</p></div><small>{date(log.created_at)}</small></div>):<p className="muted">No administrative changes recorded.</p>}</section>}
+    </>}
+  </div>
+}
