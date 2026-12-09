@@ -49,8 +49,8 @@ const checklistOptions=(values:string[]=[])=>values.map(value=>({value,label:val
 const unfilteredCategories=new Set<Category>(['psu','nvme','case','fan','accessory'])
 const priceOptions=Object.entries(priceBands).map(([value,band])=>({value:value as keyof typeof priceBands,label:band.label}))
 
-export function CatalogBrowser({category,suppliers,parts,replace,action}:{category?:Category;suppliers:{id:string;name:string}[];parts?:Selection;replace?:string;action:(item:Listing)=>ReactNode}) {
-  const [query,setQuery]=useState<BrowseInput>({q:'',page:1,sort:'name',compatible:Boolean(parts)})
+export function CatalogBrowser({category,suppliers,parts,replace,stockOnly,action}:{category?:Category;suppliers:{id:string;name:string}[];parts?:Selection;replace?:string;stockOnly?:boolean;action:(item:Listing)=>ReactNode}) {
+  const [query,setQuery]=useState<BrowseInput>({q:'',page:1,sort:'name',compatible:Boolean(parts),stock:stockOnly})
   const [mode,setMode]=useState<'grid'|'table'>('grid')
   const [selectedCategory,setSelectedCategory]=useState<Category|undefined>(category)
   const [result,setResult]=useState<Results>()

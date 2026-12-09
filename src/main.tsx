@@ -1,19 +1,23 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ArrowDown, ArrowRight, Box, Check, CircuitBoard, Cpu, Download, Fan, HardDrive, Layers, Menu, Microchip, Minus, Monitor, Moon, Power, Search, ShieldCheck, ShoppingBag, Sun, UserRound, Wrench, X, Zap } from 'lucide-react'
-import { categories, presets, stages, type Category, type Component, type Selection } from '../server/catalog.js'
+import { categories, presets, stages, type Category, type Component, type Selection,type SupplierBundle } from '../server/catalog.js'
 import type { Quote } from '../server/pricing.js'
 import { CatalogBrowser } from './catalog-browser.js'
 import { ComponentImage } from './component-image.js'
-import { Admin } from './admin.js'
-import { api, money, date, errorText } from './api.js'
+import { Products } from './products.js'
+import { PortfolioDashboard,ServiceHistory } from './portfolio.js'
+import { api, downloadDocument, money, date, errorText } from './api.js'
 import './style.css'
 
-type Account = {id:string;email:string;role:'customer'|'admin'}
-type Catalog = { components:Component[];suppliers:{id:string;name:string}[];presets:typeof presets;demo:boolean;checkoutEnabled:boolean }
+const Admin=lazy(()=>import('./admin.js').then(({Admin})=>({default:Admin})))
+const Recommendations=lazy(()=>import('./recommendations.js').then(({Recommendations})=>({default:Recommendations})))
+
+type Account = {id:string;email:string;role:'customer'|'admin'|'demo-admin'}
+type Catalog = { components:Component[];bundles:SupplierBundle[];suppliers:{id:string;name:string}[];presets:typeof presets;demo:boolean;portfolio:boolean;checkoutEnabled:boolean }
 type Saved = { id:string;name:string;shared:boolean;parts:Selection }
-type Order = { id:string;stage:number;total:number;created_at:string;events:{stage:number;created_at:string}[] }
-type View = 'home'|'builder'|'builds'|'components'|'repair'|'support'|'account'|'cart'|'admin'
+type Order = { id:string;stage:number;total:number;created_at:string;paid_at?:string;payment_mode?:string;events:{stage:number;created_at:string}[] }
+type View = 'home'|'builder'|'builds'|'components'|'repair'|'support'|'account'|'cart'|'admin'|'products'|'compare'|'not-found'
 const icons = { cpu:Cpu,gpu:Microchip,motherboard:CircuitBoard,ram:Layers,nvme:HardDrive,sata:HardDrive,psu:Power,case:Box,air:Fan,aio:Fan,fan:Fan,os:Monitor,thermal:Fan,accessory:Box,network:CircuitBoard,monitor:Monitor,peripheral:Box }
 const builderGroups: {id:string;name:string;categories:Category[]}[] = [
   {id:'core',name:'Core Components',categories:['cpu','motherboard','ram','gpu','psu']},
@@ -25,10 +29,12 @@ const builderGroups: {id:string;name:string;categories:Category[]}[] = [
 ]
 const repeatableCategories: Category[] = ['nvme','sata','fan','ram','thermal','accessory','network','monitor','peripheral']
 const landingCategories: Category[] = ['cpu','gpu','motherboard','ram']
-const views: View[] = ['home','builder','builds','components','repair','support','account','cart','admin']
+const views: View[] = ['home','builder','builds','components','repair','support','account','cart','admin','products','compare']
 const currentView=()=> {
-  const segment = location.pathname.split('/')[1] as View
-  return views.includes(segment) ? segment : 'home'
+  const [segment,id,...rest]=location.pathname.split('/').filter(Boolean)
+  if(!segment) return 'home'
+  if(segment==='products'&&id&&!rest.length) return 'products'
+  return !id&&segment!=='products'&&views.includes(segment as View)?segment as View:'not-found'
 }
 function localParts(key:string):Selection {
   try {
@@ -69,6 +75,12 @@ function exportBuild(parts:Selection,name:string) {
 
 function App() {
   const [view,setView]=useState(currentView)
+  const [productIds,setProductIds]=useState<string[]>(()=>location.pathname.startsWith('/products/')?[location.pathname.split('/')[2]].filter(Boolean):[])
+  const [compareIds,setCompareIds]=useState<string[]>(()=>{
+    const ids=(new URLSearchParams(location.search).get('ids')??sessionStorage.getItem('xodis_compare')??'').split(',')
+    return [...new Set(ids.filter(id=>/^[a-z0-9-]{1,80}$/.test(id)))].slice(0,4)
+  })
+  useEffect(()=>{sessionStorage.setItem('xodis_compare',compareIds.join(','))},[compareIds])
   const [filter,setFilter]=useState<Category|'all'>('all')
   const [catalog,setCatalog]=useState<Catalog>()
   const [loading,setLoading]=useState(true)
@@ -77,7 +89,7 @@ function App() {
   const [parts,setParts]=useState(()=>localParts('xodis_build'))
   const [cart,setCart]=useState(()=>localParts('xodis_cart'))
   const [saved,setSaved]=useState<Saved>()
-  const [picker,setPicker]=useState<{category:Category;original?:Selection[number]}|null>(null)
+  const [picker,setPicker]=useState<{category:Category;original?:Selection[number];inStock?:boolean}|null>(null)
   const [quote,setQuote]=useState<Quote>()
   const [quoteError,setQuoteError]=useState('')
   const [discount,setDiscount]=useState('')
@@ -106,14 +118,18 @@ function App() {
     setLoading(true);setLoadError('')
     Promise.all([reloadCatalog(),api<Account|null>('/account').then(setAccount)]).catch(error=>setLoadError(errorText(error))).finally(()=>setLoading(false))
   }
-  function navigate(next:View) {
-    history.pushState(null,'',next==='home'?'/':'/'+next)
-    setView(next);setMenu(false);setPicker(null);setNotice('');setQuote(undefined);setQuoteError('')
+  function navigate(next:View,path=next==='home'?'/':'/'+next) {
+    history.pushState(null,'',path)
+    setView(next);setMenu(false);setPicker(null);setNotice('');if(next!==view){setQuote(undefined);setQuoteError('')}
     window.scrollTo(0,0)
   }
   useEffect(()=>{
     load()
-    const update=()=>{setView(currentView());setMenu(false);setPicker(null);setNotice('')}
+    const update=()=>{
+      setView(currentView());setMenu(false);setPicker(null);setNotice('')
+      if(currentView()==='products')setProductIds([location.pathname.split('/')[2]].filter(Boolean))
+      if(currentView()==='compare')setCompareIds([...new Set((new URLSearchParams(location.search).get('ids')??'').split(',').filter(id=>/^[a-z0-9-]{1,80}$/.test(id)))].slice(0,4))
+    }
     window.addEventListener('popstate',update)
     const share=new URL(location.href).searchParams.get('share')
     if(share) void api<Saved>('/builds/'+encodeURIComponent(share)).then(build=>{setParts(build.parts);setSaved(undefined);setView('builder')}).catch(error=>setNotice(errorText(error)))
@@ -131,7 +147,7 @@ function App() {
     return ()=>{active=false}
   },[view,activeParts,applied])
   useEffect(()=>{
-    if(view!=='account'||!account) return
+    if(view!=='account'||!account||account.role==='demo-admin') return
     void Promise.all([api<Saved[]>('/builds').then(setBuilds),api<Order[]>('/orders').then(setOrders)]).catch(error=>setNotice(errorText(error)))
   },[view,account])
   function browse(category:Category|'all'='all') {setFilter(category);navigate('components')}
@@ -190,6 +206,19 @@ function App() {
       location.assign(result.url)
     }).then(()=>{void api<Quote>('/quote','POST',{parts:cart,code:applied}).then(setQuote).catch(error=>setQuoteError(errorText(error)))})
   }
+  function compare(part:Component) {
+    if(compareIds.length===4&&!compareIds.includes(part.id)){setNotice('You can compare up to four components.');return}
+    const updated=compareIds.includes(part.id)?compareIds.filter(id=>id!==part.id):[...compareIds,part.id]
+    setCompareIds(updated)
+    if(view==='compare') history.replaceState(null,'','/compare?ids='+updated.join(','))
+  }
+  function simulateCheckout() {
+    void run(async()=>{
+      if(!quote) return
+      const result=await api<{id:string}>('/checkout/simulate','POST',{parts:cart,code:applied,expectedTotal:quote.total,requestId:crypto.randomUUID()})
+      setOrderId(result.id);navigate('account','/account?checkout=simulation')
+    })
+  }
   function service(event:FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const form=event.currentTarget,data=new FormData(form), preferred=data.get('preferred_at')
@@ -211,9 +240,10 @@ function App() {
     if (view==='cart') setCart(update)
     else setParts(update)
   }
-  const title={home:'',builder:'PC configurator',builds:'Prebuilt PCs',components:'Components',repair:'PC repair',support:'Customer support',account:'Your account',cart:'Shopping cart',admin:'Administration'}
+  const title={home:'',builder:'PC configurator',builds:'Prebuilt PCs',components:'Components',repair:'PC repair',support:'Customer support',account:'Your account',cart:'Shopping cart',admin:'Administration',products:'Product details',compare:'Compare components','not-found':'Page not found'}
   const nav:[View,string][]=[['builder','PC Builder'],['builds','Prebuilt PCs'],['components','Components'],['repair','Repair Services']]
   return <>
+    <a href="#main-content" className="skip-link">Skip to content</a>
     {catalog?.demo&&<div className="demo-banner"><span/> DEMONSTRATION STORE <i/> Sample pricing and availability <i/> Stripe test mode</div>}
     <header className="site-header"><div className="wrap header-inner">
       <a href="/" onClick={e=>{e.preventDefault();navigate('home')}} aria-label="Xodis Technologies home"><Logo/></a>
@@ -226,27 +256,53 @@ function App() {
         <button className="icon mobile-menu" aria-label={menu?'Close navigation':'Open navigation'} aria-expanded={menu} onClick={()=>setMenu(!menu)}>{menu?<X/>:<Menu/>}</button>
       </div>
     </div></header>
-    {loading?<main className="wrap page"><Empty><span className="spinner"/> Loading the Xodis catalog…</Empty></main>:loadError?<main className="wrap page"><Empty><p>{loadError}</p><button className="button" onClick={load}>Retry</button></Empty></main>:view==='home'?<main>
+    {loading?<main id="main-content" tabIndex={-1} className="wrap page"><Empty><span className="spinner"/> Loading the Xodis catalog…</Empty></main>:loadError?<main id="main-content" tabIndex={-1} className="wrap page"><Empty><p>{loadError}</p><button className="button" onClick={load}>Retry</button></Empty></main>:view==='home'?<main id="main-content" tabIndex={-1}>
       <section className="hero"><div className="wrap hero-inner"><div className="hero-copy"><div className="hero-kicker"><span/> CUSTOM PC SYSTEMS</div>
         <h1>Built around<br/> <em>your performance.</em></h1>
         <p>From competitive gaming to demanding creative work, configure a PC around the hardware you want and the way you work.</p>
-        <div className="actions"><button className="button primary" onClick={()=>navigate('builder')}>Start your build <ArrowRight size={18}/></button><button className="button secondary" onClick={()=>navigate('builds')}>Explore prebuilt PCs</button></div>
+        <div className="actions"><button className="button primary" onClick={()=>navigate('builder')}>Start your build <ArrowRight size={18}/></button><button className="button secondary" onClick={()=>navigate('builds')}>Find a build by budget</button></div>
       </div><div className="hero-art" role="img" aria-label="Custom black desktop PC with blue illuminated cooling fans"></div></div></section>
       <div className="feature-strip"><div className="wrap features"><span><ShieldCheck/> Compatibility checked</span><span><CircuitBoard/> Hand-picked components</span><span><Wrench/> Assembly &amp; support</span><span><Zap/> Power draw estimates</span></div></div>
+      <section className="wrap home-section"><h2>Shop PCs and services</h2><div className="product-grid home-options">
+        {([['Gaming PCs','Browse configurations for gaming at 1080p, 1440p, and 4K.','builds','/builds?workload=gaming'],['Workstations','Explore configurations for development and content creation.','builds','/builds?workload=creation'],['Custom builds','Choose your own parts and check fit, power, and cost.','builder','/builder'],['Repair services','Request diagnostics, hardware upgrades, or repairs.','repair','/repair']] as const).map(([name,description,target,path])=>
+          <article className="panel" key={name}><h3>{name}</h3><p>{description}</p><a className="text-link" href={path} onClick={event=>{event.preventDefault();navigate(target,path)}}>Explore {name.toLowerCase()} <ArrowRight size={15}/></a></article>)}
+      </div></section>
       <section className="wrap home-section"><div className="section-heading"><div><span className="overline">HARDWARE CATALOG</span><h2>Shop components</h2></div><button className="text-link" onClick={()=>browse()}>View all components <ArrowRight size={16}/></button></div>
         <div className="category-grid">{landingCategories.map(category=>{const Icon=icons[category];return <button key={category} className="category-card" onClick={()=>browse(category)}><Icon size={31} strokeWidth={1.4}/><span>{category==='ram'?'Memory':categories[category]+'s'}</span><ArrowRight size={16}/></button>})}</div>
       </section>
       <section className="wrap home-section end"><div className="repair-banner"><div><span className="overline">SERVICE &amp; SUPPORT</span><h2>Get your PC back in shape.</h2><p>Request diagnostics, a repair or a hardware upgrade.</p></div><button className="button secondary" onClick={()=>navigate('repair')}>Request a repair <ArrowRight size={16}/></button></div></section>
-    </main>:<main className="wrap page"><div className="page-heading"><div className="overline">XODIS TECHNOLOGIES</div><h1>{title[view]}</h1></div>
+    </main>:<main id="main-content" tabIndex={-1} className="wrap page"><div className="page-heading"><div className="overline">XODIS TECHNOLOGIES</div><h1>{title[view]}</h1></div>
       {notice&&<p className="notice" role="status">{notice}</p>}
+      {view==='not-found'&&<Empty><p>That page is unavailable.</p><button className="button primary" onClick={()=>navigate('home')}>Return to homepage</button></Empty>}
+      {(view==='components'||view==='products')&&compareIds.length>0&&<div className="compare-summary">
+        <button className="button secondary" onClick={()=>navigate('compare','/compare?ids='+compareIds.join(','))}>Compare {compareIds.length} of 4 selected</button>
+      </div>}
+      {(view==='products'||view==='compare')&&<Products ids={view==='products'?productIds:compareIds} comparison={view==='compare'}
+        onCompare={compare} onAdd={add} canAdd={part=>!conflictingCooler(part.category)}/>}
       {view==='components'&&<CatalogBrowser key={filter} category={filter==='all'?undefined:filter} suppliers={catalog?.suppliers??[]} action={item=>{
         const conflict=conflictingCooler(item.category)
-        return <button className="button secondary small" disabled={Boolean(conflict)} title={conflict?'Remove '+conflict.name+' first.':undefined}
+        return <div className="product-actions"><button className="button secondary small" disabled={Boolean(conflict)} title={conflict?'Remove '+conflict.name+' first.':undefined}
           onClick={()=>add(item)}>{conflict?'Remove current cooler first':'Add to Build'}</button>
+          <button className="button secondary small" aria-pressed={compareIds.includes(item.id)} onClick={()=>compare(item)}>Compare</button>
+          <a href={'/products/'+item.id} className="text-link" onClick={event=>{event.preventDefault();setProductIds([item.id]);navigate('products','/products/'+item.id)}}>Product page</a></div>
       }}/>}
       {view==='builds'&&<><p className="lead">Start with a complete configuration and customize any component.</p><div className="preset-grid">{catalog?.presets.map(preset=><article className="panel preset" key={preset.name}><div className="preset-art" aria-hidden="true"></div><span className="overline">{preset.kind}</span><h2>{preset.name}</h2><p>{preset.description}</p><button className="button primary" onClick={()=>{setParts(preset.ids.map(component_id=>({component_id,quantity:1})));setSaved(undefined);navigate('builder')}}>Configure {preset.name} <ArrowRight size={16}/></button></article>)}</div>{!catalog?.presets.length&&<Empty>No prebuilt configurations are available.</Empty>}</>}
+      {view==='builds'&&<Suspense fallback={<p className="muted" role="status">Loading the recommendation wizard…</p>}>
+        <Recommendations key={location.search} onBuild={selection=>{setParts(selection);setSaved(undefined);navigate('builder')}}/>
+      </Suspense>}
       {(view==='builder'||view==='cart')&&<div className="split"><div>
-        {view==='builder'?<><p className="lead">Choose your parts. Compatibility and price update as you go.</p>{builderGroups.map(group=><section className="build-group" key={group.id} aria-labelledby={'build-group-'+group.id}>
+        {view==='builder'?<><p className="lead">Choose your parts. Compatibility and price update as you go.</p>
+          {catalog?.bundles?.length?<section className="panel" aria-label="Micro Center bundle options"><h2>Micro Center bundles</h2>{catalog.bundles.map(bundle=>{
+            const ids=[bundle.cpu_id,bundle.motherboard_id,bundle.ram_id]
+            return <article className="admin-record" key={bundle.id}><div><strong>{bundle.label}</strong>
+              <p>{bundle.location} · {money(bundle.price)} supplier price · {bundle.source==='manual'?'Manual observation':'Authorized observation'} · {date(bundle.observed_at)}</p>
+              <small>{ids.map(id=>catalog.components.find(part=>part.id===id)?.name??id).join(' + ')}</small></div>
+              <button className="button secondary small" onClick={()=>setParts(previous=>[
+                ...previous.filter(item=>!catalog.components.some(part=>part.id===item.component_id&&['cpu','motherboard','ram'].includes(part.category))),
+                ...ids.map(component_id=>({component_id,quantity:1})),
+              ])}>Use bundle components</button></article>
+          })}<p className="muted">Quotes apply the combined price when it lowers the parts cost or supplies an otherwise unavailable component.</p></section>:null}
+          {builderGroups.map(group=><section className="build-group" key={group.id} aria-labelledby={'build-group-'+group.id}>
           <h2 id={'build-group-'+group.id}>{group.name}</h2>
           {group.categories.map(key=>{
             const Icon=icons[key]
@@ -290,31 +346,42 @@ function App() {
           {quote.lines.length>0&&<details className="quote-sources"><summary>Price sources</summary>{quote.lines.filter(line=>line.offer).map(line=><p className="muted" key={line.id}>{line.name} · {line.offer!.supplier} · {line.offer!.source==='demo'?'Demo':line.offer!.source==='manual'?'Manually recorded':'Supplier-reported'} · {date(line.offer!.observed_at)}</p>)}</details>}
           {quote.lines.filter(line=>!line.offer||line.enabled===false).map(line=><div className="issue" key={line.id}><strong>{line.name} is unavailable.</strong><button className="text-link alternative" onClick={()=>{
             if(view==='cart'){setParts(cart);setSaved(undefined);navigate('builder')}
-            setPicker({category:line.category,original:{component_id:line.id,quantity:line.quantity}})
+            setPicker({category:line.category,original:{component_id:line.id,quantity:line.quantity},inStock:true})
           }}>Find a replacement</button></div>)}
           {quote.checkout&&<p className="success"><Check size={16}/> Configuration passed compatibility and stock checks.</p>}
           {quote.available&&!quote.sufficientMargin&&!quote.validation.missing.length&&<p className="issue">Current pricing cannot support this order.</p>}
         </>:<p className="muted">Calculating estimate…</p>}
+        {quote?.bundle&&<p className="success">Combined Micro Center purchase: {quote.bundle.label} · {quote.bundle.location}</p>}
+        {quote&&activeParts.length>0&&<button className="button secondary wide quote-download" disabled={busy}
+          onClick={()=>void run(()=>downloadDocument('/quote/document','xodis-quote.pdf',{parts:activeParts,code:view==='cart'?applied:undefined}))}>Download quote</button>}
         {view==='builder'?<button className="button primary wide" disabled={!quote?.checkout} onClick={()=>{setCart(parts);setApplied('');setDiscount('');navigate('cart')}}>Add configuration to cart <ArrowRight size={17}/></button>:<>
           <form className="discount" onSubmit={e=>{e.preventDefault();setApplied(discount.trim())}}><input aria-label="Discount code" placeholder="Discount code" value={discount} onChange={e=>setDiscount(e.target.value)} maxLength={32}/><button className="button secondary small">Apply</button></form>
-          {!catalog?.checkoutEnabled?<p className="muted">Stripe test checkout is unavailable on this instance.</p>:!account?<button className="button primary wide" onClick={()=>navigate('account')}>Sign in to check out</button>:<button className="button primary wide" disabled={busy||!quote?.checkout} onClick={checkout}>Continue to Stripe test checkout</button>}
+          {!account&&(catalog?.portfolio||catalog?.checkoutEnabled)?<button className="button primary wide" onClick={()=>navigate('account')}>Sign in to check out</button>:null}
+          {account?.role!=='demo-admin'&&account&&catalog?.checkoutEnabled&&<button className="button primary wide" disabled={busy||!quote?.checkout} onClick={checkout}>Continue to Stripe test checkout</button>}
+          {account?.role!=='demo-admin'&&account&&catalog?.portfolio&&<button className="button secondary wide" disabled={busy||!quote?.checkout} onClick={simulateCheckout}>Simulate checkout</button>}
+          {!catalog?.checkoutEnabled&&!catalog?.portfolio&&<p className="muted">Stripe test checkout is unavailable on this instance.</p>}
         </>}
       </aside></div>}
       {(view==='repair'||view==='support')&&<form className="panel form" onSubmit={service}><h2>{view==='repair'?'Request an appointment':'Send a support request'}</h2><p className="muted">{view==='repair'?'Choose a preferred time in your local timezone and describe the issue.':'Tell us how we can help.'}</p><label>Email<input name="email" type="email" required defaultValue={account?.email}/></label>{view==='repair'&&<label>Preferred date and time<input name="preferred_at" type="datetime-local" required/></label>}<label>{view==='repair'?'Describe your PC issue':'Message'}<textarea name="message" rows={5} minLength={10} maxLength={3000} required/></label><button className="button primary" disabled={busy}>Submit request <ArrowRight size={17}/></button></form>}
+      {view==='cart'&&catalog?.portfolio&&<p className="muted">Simulation creates a test order. It does not submit a payment or notify a supplier.</p>}
+      {view==='account'&&catalog?.portfolio&&!account&&<div className="panel portfolio-login"><p>Explore the recruiter dashboard with a read-only demo account.</p>
+        <button className="button secondary" disabled={busy} onClick={()=>void run(async()=>{setAccount(await api<Account>('/demo/login','POST'));navigate('admin')})}>Open recruiter demo</button></div>}
       {view==='account'&&(!account?<form className="panel form" onSubmit={authenticate}><h2>{register?'Create an account':'Sign in'}</h2><label>Email<input name="email" type="email" autoComplete="email" required/></label><label>Password<input name="password" type="password" minLength={12} maxLength={128} autoComplete={register?'new-password':'current-password'} required/></label><button className="button primary" disabled={busy}>{register?'Register':'Sign in'} <ArrowRight size={17}/></button><button type="button" className="text-link" onClick={()=>setRegister(!register)}>{register?'Already registered? Sign in':'Create an account'}</button></form>:<>
         {location.search.includes('checkout=success')&&<p className="notice">Stripe returned you to Xodis. Payment confirmation appears here after webhook processing.</p>}
-        <div className="panel account-bar"><strong>{account.email}</strong><div className="actions">{cart.length>0&&<button className="button secondary small" onClick={()=>navigate('cart')}>Return to cart</button>}{account.role==='admin'&&<button className="button secondary small" onClick={()=>navigate('admin')}>Admin dashboard</button>}<button className="button secondary small" onClick={()=>void run(async()=>{await api('/logout','POST');setAccount(null);setOrders([]);setBuilds([])})}>Sign out</button></div></div>
-        <div className="split"><section className="panel"><h2>Order history</h2>{orders.length?orders.map(order=><button className="list-row" key={order.id} onClick={()=>setOrderId(order.id)}><span>{date(order.created_at)}<small>{stages[order.stage]}</small></span><strong>{money(order.total)}</strong><ArrowRight size={15}/></button>):<p className="muted">No orders yet.</p>}
+        {location.search.includes('checkout=simulation')&&<p className="notice" role="status">Simulated checkout complete. No payment was taken.</p>}
+        <div className="panel account-bar"><strong>{account.email}</strong><div className="actions">{cart.length>0&&<button className="button secondary small" onClick={()=>navigate('cart')}>Return to cart</button>}{account.role!=='customer'&&<button className="button secondary small" onClick={()=>navigate('admin')}>Admin dashboard</button>}<button className="button secondary small" onClick={()=>void run(async()=>{await api('/logout','POST');setAccount(null);setOrders([]);setBuilds([])})}>Sign out</button></div></div>
+        {account.role!=='demo-admin'&&<><div className="split"><section className="panel"><h2>Order history</h2>{orders.length?orders.map(order=><button className="list-row" key={order.id} onClick={()=>setOrderId(order.id)}><span>{date(order.created_at)}<small>{order.payment_mode==='simulation'?'Simulated checkout':stages[order.stage]}</small></span><strong>{money(order.total)}</strong><ArrowRight size={15}/></button>):<p className="muted">No orders yet.</p>}
+          {activeOrder?.paid_at&&<button className="button secondary small" onClick={()=>void run(()=>downloadDocument('/orders/'+activeOrder.id+'/invoice','xodis-invoice.pdf'))}>Download invoice</button>}
           {activeOrder&&<ol className="timeline">{stages.map((stage,index)=><li className={index<=activeOrder.stage?'done':''} key={stage}>{stage}{activeOrder.events.find(event=>event.stage===index)&&<small>{date(activeOrder.events.find(event=>event.stage===index)!.created_at)}</small>}</li>)}</ol>}
-        </section><section className="panel"><h2>Saved builds</h2>{builds.length?builds.map(build=><button className="list-row" key={build.id} onClick={()=>void run(async()=>{const result=await api<Saved>('/builds/'+build.id);setSaved(result);setParts(result.parts);navigate('builder')})}>{build.name}<ArrowRight size={15}/></button>):<p className="muted">No saved builds yet.</p>}</section></div>
+        </section><section className="panel"><h2>Saved builds</h2>{builds.length?builds.map(build=><button className="list-row" key={build.id} onClick={()=>void run(async()=>{const result=await api<Saved>('/builds/'+build.id);setSaved(result);setParts(result.parts);navigate('builder')})}>{build.name}<ArrowRight size={15}/></button>):<p className="muted">No saved builds yet.</p>}</section></div><ServiceHistory/></>}
       </>)}
-      {view==='admin'&&(account?.role==='admin'?<Admin onCatalogChange={reloadCatalog}/>:<Empty><p>Administrator sign-in required.</p><button className="button secondary" onClick={()=>navigate('account')}>Go to account</button></Empty>)}
+      {view==='admin'&&(account?.role==='demo-admin'?<PortfolioDashboard onExit={()=>void run(async()=>{await api('/logout','POST');setAccount(null);navigate('account')})}/>:account?.role==='admin'?<Suspense fallback={<p className="muted" role="status">Loading administration…</p>}><Admin onCatalogChange={reloadCatalog}/></Suspense>:<Empty><p>Administrator sign-in required.</p><button className="button secondary" onClick={()=>navigate('account')}>Go to account</button></Empty>)}
     </main>}
     {view==='builder'&&quote&&parts.length>0&&<a className="mobile-build-total" href="#build-summary">
       <span>Build summary · {parts.length} {parts.length===1?'part':'parts'}</span><strong>{money(quote.total)}</strong>
     </a>}
     {view==='builder'&&picker&&<PartPicker title={(picker.original?'Replace ':'Choose ')+categories[picker.category].toLowerCase()} onClose={()=>setPicker(null)}>
-      <CatalogBrowser category={picker.category} suppliers={catalog?.suppliers??[]} parts={parts} replace={picker.original?.component_id} action={item=>{
+      <CatalogBrowser category={picker.category} suppliers={catalog?.suppliers??[]} parts={parts} replace={picker.original?.component_id} stockOnly={picker.inStock} action={item=>{
         const conflict=conflictingCooler(item.category)
         const count=(parts.find(part=>part.component_id===item.id)?.quantity??0)+(picker.original?.quantity??1)
         if(item.id===picker.original?.component_id) return <small>Selected part</small>

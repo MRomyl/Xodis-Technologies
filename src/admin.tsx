@@ -1,24 +1,28 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { api, date, errorText, money } from './api.js'
-import { stages, type Component, type Settings } from '../server/catalog.js'
+import { api, date, downloadDocument, errorText, money } from './api.js'
+import { stages, type Component, type Settings, type SupplierBundle } from '../server/catalog.js'
 
 type AdminData = {
   settings:Settings
   analytics:{ revenue:string;profit:string;paid_orders:number }
-  orders:{id:string;stage:number;email:string;paid_at:string|null;approved_at:string|null;total:number}[]
+  orders:{id:string;stage:number;email:string;paid_at:string|null;approved_at:string|null;total:number;profit:number;procurement:number;assembly_cost:number|null;actual_procurement:number|null;actual_assembly:number|null;updated_profit:number;payment_mode:string}[]
   customers:{id:string;email:string;role:string;created_at:string}[]
-  services:{id:string;kind:string;email:string;message:string;status:string;preferred_at:string|null}[]
+  services:{id:string;kind:string;email:string;message:string;status:string;preferred_at:string|null;events:{status:string;note:string;created_at:string}[]}[]
   suppliers:{id:string;name:string;interval_minutes:number;last_success:string|null;last_error:string|null}[]
   logs:{id:string;action:string;record:string;created_at:string}[]
   discounts:{code:string;bps:number;active:boolean}[]
 }
 type History = {id:string;offer_id:string;override_price:number|null;price:number;stock:number;supplier:string;sku:string;location:string;source:string;observed_at:string}
-const sections=['Orders','Catalog','Suppliers','Pricing','Service','Customers','Audit'] as const
+const sections=['Orders','Catalog','Suppliers','Pricing','Service','Bundles','Customers','Audit'] as const
 export function Admin({onCatalogChange}:{onCatalogChange:()=>Promise<void>}) {
   const [data,setData]=useState<AdminData>()
   const [tab,setTab]=useState<typeof sections[number]>('Orders')
   const [status,setStatus]=useState('')
   const [busy,setBusy]=useState(false)
+  const [bundles,setBundles]=useState<(SupplierBundle&{enabled:boolean})[]>([])
+  const [bundleId,setBundleId]=useState('')
+  const loadBundles=()=>api<typeof bundles>('/admin/bundles').then(setBundles)
+  useEffect(()=>{if(tab==='Bundles') void loadBundles().catch(error=>setStatus(errorText(error)))},[tab])
   const [component,setComponent]=useState('')
   const [history,setHistory]=useState<History[]>([])
   const [overrideOffer,setOverrideOffer]=useState('')
@@ -57,7 +61,7 @@ export function Admin({onCatalogChange}:{onCatalogChange:()=>Promise<void>}) {
     const form=new FormData(event.currentTarget)
     const numeric=(key:string)=>Number(form.get(key))
     void action(async()=>{
-      await api('/admin/settings','PUT',{markup_bps:numeric('markup_bps'),assembly:numeric('assembly'),shipping:numeric('shipping'),tax_bps:numeric('tax_bps'),minimum_margin_bps:numeric('minimum_margin_bps'),micro_center_location:form.get('micro_center_location')})
+      await api('/admin/settings','PUT',{markup_bps:numeric('markup_bps'),assembly:numeric('assembly'),assembly_cost:numeric('assembly_cost'),shipping:numeric('shipping'),tax_bps:numeric('tax_bps'),minimum_margin_bps:numeric('minimum_margin_bps'),micro_center_location:form.get('micro_center_location')})
       await onCatalogChange()
     })
   }
@@ -78,8 +82,34 @@ export function Admin({onCatalogChange}:{onCatalogChange:()=>Promise<void>}) {
     {!data?<p className="muted">{status?'Dashboard unavailable.':'Loading dashboard…'}</p>:<>
     <div className="metrics"><div className="panel"><small>Test revenue</small><h2>{money(Number(data.analytics.revenue))}</h2></div><div className="panel"><small>Estimated test profit</small><h2>{money(Number(data.analytics.profit))}</h2></div><div className="panel"><small>Paid test orders</small><h2>{data.analytics.paid_orders}</h2></div></div>
     <div className="tabs" aria-label="Dashboard sections">{sections.map(name=><button className={name===tab?'active':''} key={name} onClick={()=>{setTab(name);setStatus('')}}>{name}</button>)}</div>
-    {tab==='Orders'&&<section className="panel"><h2>Orders</h2>{data.orders.length?data.orders.map(order=><article className="admin-record" key={order.id}><div><strong>{order.email}</strong><p>{order.id} · {money(order.total)} · {stages[order.stage]}</p>{order.approved_at&&<small>Test procurement approved {date(order.approved_at)}</small>}</div><div className="actions">{order.paid_at&&order.stage===1&&!order.approved_at&&<button className="button secondary small" disabled={busy} onClick={()=>void action(()=>api('/admin/orders/'+order.id+'/approve','POST'),'Test procurement approved.')}>Approve test procurement</button>}{order.paid_at&&order.stage<9&&(order.stage>1||order.approved_at)&&<button className="button secondary small" disabled={busy} onClick={()=>void action(()=>api('/admin/orders/'+order.id+'/advance','POST',{stage:order.stage}))}>Mark {stages[order.stage+1].toLowerCase()}</button>}</div></article>):<p className="muted">No orders yet.</p>}</section>}
-    {tab==='Pricing'&&<div className="admin-grid"><form className="panel form" onSubmit={submitSettings}><h2>Pricing settings</h2>{([['markup_bps','Markup (basis points)'],['assembly','Assembly fee (cents)'],['shipping','Shipping (cents)'],['tax_bps','Estimated tax (basis points)'],['minimum_margin_bps','Minimum margin (basis points)']] as const).map(([key,label])=><label key={key}>{label}<input name={key} type="number" min={0} required defaultValue={data.settings[key]}/></label>)}<label>Preferred Micro Center location<input name="micro_center_location" maxLength={160} defaultValue={data.settings.micro_center_location}/></label><button className="button primary" disabled={busy}>Save settings</button></form><form className="panel form" onSubmit={event=>{event.preventDefault();const form=new FormData(event.currentTarget);void action(()=>api('/admin/discounts','PUT',{code:String(form.get('code')).toUpperCase(),bps:Number(form.get('bps')),active:form.has('active')}))}}><h2>Discount codes</h2>{data.discounts.map(code=><p key={code.code}>{code.code} · {code.bps/100}% · {code.active?'Active':'Inactive'}</p>)}<label>Code<input name="code" required maxLength={32}/></label><label>Discount (basis points)<input name="bps" type="number" min={1} max={5000} required/></label><label className="checkbox"><input name="active" type="checkbox" defaultChecked/>Active</label><button className="button secondary" disabled={busy}>Save discount</button></form></div>}
+    {tab==='Orders'&&<section className="panel"><h2>Orders</h2>{data.orders.length?data.orders.map(order=><article className="admin-record business-order" key={order.id}>
+      <div><strong>{order.email}</strong><p>{order.id} · {money(order.total)} · {order.payment_mode==='simulation'?'Simulation':stages[order.stage]}</p>
+        <p>Parts {money(order.procurement??0)} · Assembly cost {money(order.assembly_cost??0)} · Estimated profit {money(order.profit??0)}</p>
+        {(order.actual_procurement!==null||order.actual_assembly!==null)&&<p>Recorded parts: {order.actual_procurement===null?'Pending':money(order.actual_procurement)} · Recorded assembly: {order.actual_assembly===null?'Pending':money(order.actual_assembly)} · Updated estimated profit: {money(order.updated_profit)}</p>}
+        {order.approved_at&&<small>Test procurement approved {date(order.approved_at)}</small>}</div>
+      <div className="actions">
+        {order.payment_mode!=='simulation'&&order.paid_at&&order.stage===1&&!order.approved_at&&<button className="button secondary small" disabled={busy}
+          onClick={()=>void action(()=>api('/admin/orders/'+order.id+'/approve','POST'),'Test procurement approved.')}>Approve test procurement</button>}
+        {order.payment_mode!=='simulation'&&order.paid_at&&order.stage<9&&(order.stage>1||order.approved_at)&&<button className="button secondary small" disabled={busy}
+          onClick={()=>void action(()=>api('/admin/orders/'+order.id+'/advance','POST',{stage:order.stage}))}>Mark {stages[order.stage+1].toLowerCase()}</button>}
+        {order.paid_at&&<button className="button secondary small" onClick={()=>void action(()=>downloadDocument('/orders/'+order.id+'/invoice','xodis-invoice.pdf'),'Invoice downloaded.')}>Download invoice</button>}
+      </div>
+      {order.paid_at&&<details><summary>Record procurement and assembly costs</summary><form className="form" onSubmit={event=>{
+        event.preventDefault()
+        const fields=new FormData(event.currentTarget)
+        const amount=(key:string)=>fields.get(key)===''?null:Number(fields.get(key))
+        void action(()=>api('/admin/orders/'+order.id+'/costs','PUT',{procurement:amount('procurement'),assembly:amount('assembly')}),'Order costs saved.')
+      }}><label>Recorded parts cost in cents<input name="procurement" type="number" min={0} defaultValue={order.actual_procurement??''}/></label>
+        <label>Recorded assembly cost in cents<input name="assembly" type="number" min={0} defaultValue={order.actual_assembly??''}/></label>
+        <button className="button secondary small" disabled={busy}>Save order costs</button></form></details>}
+      {order.paid_at&&<details><summary>Record warranty coverage</summary><form className="form" onSubmit={event=>{
+        event.preventDefault()
+        const fields=new FormData(event.currentTarget)
+        void action(()=>api('/admin/orders/'+order.id+'/warranty','POST',Object.fromEntries(fields)),'Warranty recorded.')
+      }}><label>Coverage<textarea name="coverage" required maxLength={1000}/></label><label>Coverage expires<input name="expires_on" type="date" required/></label>
+        <button className="button secondary small" disabled={busy}>Save warranty</button></form></details>}
+    </article>):<p className="muted">No orders yet.</p>}</section>}
+    {tab==='Pricing'&&<div className="admin-grid"><form className="panel form" onSubmit={submitSettings}><h2>Pricing settings</h2>{([['markup_bps','Markup (basis points)'],['assembly','Assembly fee (cents)'],['assembly_cost','Estimated assembly cost (cents)'],['shipping','Shipping (cents)'],['tax_bps','Estimated tax (basis points)'],['minimum_margin_bps','Minimum margin (basis points)']] as const).map(([key,label])=><label key={key}>{label}<input name={key} type="number" min={0} required defaultValue={data.settings[key]}/></label>)}<label>Preferred Micro Center location<input name="micro_center_location" maxLength={160} defaultValue={data.settings.micro_center_location}/></label><button className="button primary" disabled={busy}>Save settings</button></form><form className="panel form" onSubmit={event=>{event.preventDefault();const form=new FormData(event.currentTarget);void action(()=>api('/admin/discounts','PUT',{code:String(form.get('code')).toUpperCase(),bps:Number(form.get('bps')),active:form.has('active')}))}}><h2>Discount codes</h2>{data.discounts.map(code=><p key={code.code}>{code.code} · {code.bps/100}% · {code.active?'Active':'Inactive'}</p>)}<label>Code<input name="code" required maxLength={32}/></label><label>Discount (basis points)<input name="bps" type="number" min={1} max={5000} required/></label><label className="checkbox"><input name="active" type="checkbox" defaultChecked/>Active</label><button className="button secondary" disabled={busy}>Save discount</button></form></div>}
     {tab==='Catalog'&&<><section className="panel">
       <h2>Catalog statistics</h2><p className="muted">{stats.map(row=>row.category+': '+row.enabled+' enabled / '+row.total+' total ('+row.sourced+' sourced)').join(' · ')}</p>
       <div className="toolbar"><label>Find a component<input value={catalogSearch} onChange={e=>{setCatalogSearch(e.target.value);setCatalogPage(1);setEditing('')}}/></label>
@@ -113,7 +143,36 @@ export function Admin({onCatalogChange}:{onCatalogChange:()=>Promise<void>}) {
         {run.supplier} · {run.trigger} · {date(run.finished_at)} · {run.error??'Succeeded'}
       </p>):<p className="muted">No authorized sync activity.</p>}</section>
     <form className="panel form" onSubmit={e=>{e.preventDefault();void action(async()=>{await api('/admin/offers','PUT',offerFormat==='csv'?{csv:offerText}:JSON.parse(offerText));await onCatalogChange()},'Manual offers imported.')}}><h2>Import manual offers</h2><p className="muted">Provide CSV or a JSON array. Prices and shipping use cents. Reuse the supplier, SKU and location to update an offer.</p><label>Format<select value={offerFormat} onChange={e=>{setOfferFormat(e.target.value);setOfferText('')}}><option value="json">JSON</option><option value="csv">CSV</option></select></label><label>Offer data<textarea rows={14} required value={offerText} onChange={e=>setOfferText(e.target.value)}/></label><button className="button primary" disabled={busy}>Import offers</button></form></div>}
-    {tab==='Service'&&<section className="panel"><h2>Service requests</h2>{data.services.length?data.services.map(item=><article className="admin-record" key={item.id}><div><strong>{item.kind} · {item.email}</strong><p>{item.message}</p>{item.preferred_at&&<small>Requested {date(item.preferred_at)}</small>}</div><label>Status<select value={item.status} disabled={busy} onChange={e=>void action(()=>api('/admin/service/'+item.id,'PUT',{status:e.target.value}))}><option value="new">New</option><option value="confirmed">Confirmed</option><option value="closed">Closed</option></select></label></article>):<p className="muted">No requests yet.</p>}</section>}
+    {tab==='Bundles'&&<form className="panel form" onSubmit={event=>{
+      event.preventDefault()
+      const fields=new FormData(event.currentTarget), observed=String(fields.get('observed_at'))
+      void action(async()=>{
+        await api('/admin/bundles','PUT',{...Object.fromEntries(fields),price:Number(fields.get('price')),stock:Number(fields.get('stock')),
+          enabled:fields.has('enabled'),observed_at:new Date(observed).toISOString()})
+        await loadBundles()
+      },'Bundle observation saved.')
+    }}><h2>Micro Center bundles</h2><p className="muted">Record observed pricing and stock for the preferred store. Quotes consider the combined purchase for 24 hours.</p>
+      <label>Bundle<select value={bundleId} onChange={event=>setBundleId(event.target.value)}><option value="">New bundle</option>
+        {bundles.map(bundle=><option key={bundle.id} value={bundle.id}>{bundle.label} · {bundle.location}</option>)}</select></label>
+      <fieldset className="bundle-fields" key={bundleId}><legend>Bundle observation</legend>
+        {([['id','Bundle ID'],['label','Bundle title'],['location','Exact store location'],['sku','Retailer SKU'],['cpu_id','CPU catalog ID'],['motherboard_id','Motherboard catalog ID'],['ram_id','RAM catalog ID'],['product_url','Micro Center product URL']] as const).map(([key,label])=><label key={key}>{label}
+          <input name={key} required type={key==='product_url'?'url':'text'} defaultValue={bundles.find(bundle=>bundle.id===bundleId)?.[key]??''}/></label>)}
+        <label>Price in cents<input name="price" required type="number" min={1} defaultValue={bundles.find(bundle=>bundle.id===bundleId)?.price}/></label>
+        <label>Stock<input name="stock" required type="number" min={0} defaultValue={bundles.find(bundle=>bundle.id===bundleId)?.stock}/></label>
+        <label>Observation (local date and time)<input name="observed_at" required type="datetime-local"/></label>
+        <label className="checkbox"><input type="checkbox" name="enabled" defaultChecked={bundles.find(bundle=>bundle.id===bundleId)?.enabled??true}/> Enabled</label>
+      </fieldset><button className="button primary" disabled={busy}>Save bundle</button></form>}
+    {tab==='Service'&&<section className="panel"><h2>Repair and support tickets</h2>{data.services.length?data.services.map(item=><article className="admin-record business-order" key={item.id}>
+      <div><strong>{item.kind} · {item.email}</strong><p>{item.message}</p><small>Ticket {item.id}{item.preferred_at&&' · Requested '+date(item.preferred_at)}</small></div>
+      <details><summary>Updates ({item.events.length}) · {item.status}</summary><ul>{item.events.map((event,index)=><li key={index}>{event.status} · {date(event.created_at)}{event.note&&' · '+event.note}</li>)}</ul>
+        <form className="form" onSubmit={event=>{
+          event.preventDefault()
+          const fields=new FormData(event.currentTarget)
+          void action(()=>api('/admin/service/'+item.id,'PUT',Object.fromEntries(fields)),'Ticket updated.')
+        }}><label>Status<select name="status" defaultValue={item.status}>{['new','confirmed','diagnosing','awaiting-parts','ready','closed'].map(status=><option key={status} value={status}>{status}</option>)}</select></label>
+          <label>Customer-visible update<textarea name="note" maxLength={1000}/></label>
+          <button className="button secondary small" disabled={busy}>Update ticket</button></form></details>
+    </article>):<p className="muted">No requests yet.</p>}</section>}
     {tab==='Customers'&&<section className="panel"><h2>Customers and staff</h2>{data.customers.map(customer=><div className="admin-record" key={customer.id}><strong>{customer.email}</strong><span>{customer.role} · {date(customer.created_at)}</span></div>)}</section>}
     {tab==='Audit'&&<section className="panel"><h2>Audit log</h2>{data.logs.length?data.logs.map(log=><div className="admin-record" key={log.id}><div><strong>{log.action}</strong><p>{log.record}</p></div><small>{date(log.created_at)}</small></div>):<p className="muted">No administrative changes recorded.</p>}</section>}
     </>}
