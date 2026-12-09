@@ -138,16 +138,21 @@ function App() {
   function remember(part:Component) {
     setCatalog(previous=>previous&&{...previous,components:[...previous.components.filter(item=>item.id!==part.id),part]})
   }
+  function conflictingCooler(category:Category,selection=parts) {
+    const opposite=category==='air'?'aio':category==='aio'?'air':null
+    return opposite?catalog?.components.find(part=>part.category===opposite&&selection.some(item=>item.component_id===part.id)):undefined
+  }
   function add(part:Component) {
+    if(conflictingCooler(part.category)) return
     remember(part)
     setParts(previous=>{
+      if(conflictingCooler(part.category,previous)) return previous
       const repeatable=repeatableCategories.includes(part.category)
       const existing=previous.find(item=>item.component_id===part.id)
       if(existing) return repeatable ? previous.map(item=>item===existing?{...item,quantity:Math.min(8,item.quantity+1)}:item):previous
-      const group = (category: Category | undefined) => category === 'air' || category === 'aio' ? 'cooler' : category
       const retained = repeatable ? previous : previous.filter(item => {
         const category = catalog?.components.find(component => component.id === item.component_id)?.category
-        return group(category) !== group(part.category)
+        return category!==part.category
       })
       return [...retained,{component_id:part.id,quantity:1}]
     })
@@ -234,20 +239,26 @@ function App() {
       <section className="wrap home-section end"><div className="repair-banner"><div><span className="overline">SERVICE &amp; SUPPORT</span><h2>Get your PC back in shape.</h2><p>Request diagnostics, a repair or a hardware upgrade.</p></div><button className="button secondary" onClick={()=>navigate('repair')}>Request a repair <ArrowRight size={16}/></button></div></section>
     </main>:<main className="wrap page"><div className="page-heading"><div className="overline">XODIS TECHNOLOGIES</div><h1>{title[view]}</h1></div>
       {notice&&<p className="notice" role="status">{notice}</p>}
-      {view==='components'&&<CatalogBrowser key={filter} category={filter==='all'?undefined:filter} suppliers={catalog?.suppliers??[]} action={item=>
-        <button className="button secondary small" onClick={()=>add(item)}>Add to Build</button>}/>}
+      {view==='components'&&<CatalogBrowser key={filter} category={filter==='all'?undefined:filter} suppliers={catalog?.suppliers??[]} action={item=>{
+        const conflict=conflictingCooler(item.category)
+        return <button className="button secondary small" disabled={Boolean(conflict)} title={conflict?'Remove '+conflict.name+' first.':undefined}
+          onClick={()=>add(item)}>{conflict?'Remove current cooler first':'Add to Build'}</button>
+      }}/>}
       {view==='builds'&&<><p className="lead">Start with a complete configuration and customize any component.</p><div className="preset-grid">{catalog?.presets.map(preset=><article className="panel preset" key={preset.name}><div className="preset-art" aria-hidden="true"></div><span className="overline">{preset.kind}</span><h2>{preset.name}</h2><p>{preset.description}</p><button className="button primary" onClick={()=>{setParts(preset.ids.map(component_id=>({component_id,quantity:1})));setSaved(undefined);navigate('builder')}}>Configure {preset.name} <ArrowRight size={16}/></button></article>)}</div>{!catalog?.presets.length&&<Empty>No prebuilt configurations are available.</Empty>}</>}
       {(view==='builder'||view==='cart')&&<div className="split"><div>
         {view==='builder'?<><p className="lead">Choose your parts. Compatibility and price update as you go.</p>{builderGroups.map(group=><section className="build-group" key={group.id} aria-labelledby={'build-group-'+group.id}>
           <h2 id={'build-group-'+group.id}>{group.name}</h2>
           {group.categories.map(key=>{
             const Icon=icons[key]
+            const conflict=conflictingCooler(key)
             const selected=(catalog?.components ?? []).filter(part=>part.category===key)
               .flatMap(part=>parts.filter(item=>item.component_id===part.id).map(item=>({part,item})))
             return <section className="build-section" key={key}>
-              <div className="build-category"><Icon size={20}/><h3>{categories[key]}</h3>
+              <div className="build-category"><Icon size={20}/><div className="build-category-copy"><h3>{categories[key]}</h3>
+                {conflict&&<small id={'cooler-conflict-'+key}>Remove the {categories[conflict.category].toLowerCase()} to choose this cooler type.</small>}</div>
                 {(!selected.length||repeatableCategories.includes(key))&&<button className="button secondary small"
-                  aria-label={'Choose '+categories[key].toLowerCase()} aria-haspopup="dialog" onClick={()=>setPicker({category:key})}>Choose</button>}
+                  aria-label={'Choose '+categories[key].toLowerCase()} aria-haspopup="dialog" disabled={Boolean(conflict)}
+                  aria-describedby={conflict?'cooler-conflict-'+key:undefined} onClick={()=>setPicker({category:key})}>Choose</button>}
               </div>
               {selected.map(({part,item})=>{
                 const line=quote?.lines.find(line=>line.id===part.id&&line.quantity===item.quantity)
@@ -258,7 +269,7 @@ function App() {
                     {line?.offer?<strong>{money(line.amount)}{line.offer.source==='demo'&&<small> · Demo</small>}</strong>:
                       <small>{line||quoteError?'Price unavailable':'Calculating price…'}</small>}
                   </div>
-                  <button className="button secondary small" aria-haspopup="dialog" aria-label={'Replace '+part.name}
+                  <button className="button secondary small" disabled={Boolean(conflict)} aria-haspopup="dialog" aria-label={'Replace '+part.name}
                     onClick={()=>setPicker({category:key,original:item})}>Replace</button>
                   <button className="icon" aria-label={'Remove one '+part.name} onClick={()=>remove(part.id)}><Minus size={16}/></button>
                 </div>
@@ -304,15 +315,16 @@ function App() {
     </a>}
     {view==='builder'&&picker&&<PartPicker title={(picker.original?'Replace ':'Choose ')+categories[picker.category].toLowerCase()} onClose={()=>setPicker(null)}>
       <CatalogBrowser category={picker.category} suppliers={catalog?.suppliers??[]} parts={parts} replace={picker.original?.component_id} action={item=>{
+        const conflict=conflictingCooler(item.category)
         const count=(parts.find(part=>part.component_id===item.id)?.quantity??0)+(picker.original?.quantity??1)
         if(item.id===picker.original?.component_id) return <small>Selected part</small>
-        return <button className="button secondary small" disabled={count>8}
+        return <button className="button secondary small" disabled={count>8||Boolean(conflict)}
           aria-label={(picker.original?'Replace with ':'Choose ')+item.name}
           onClick={event=>{
             event.currentTarget.closest('dialog')?.close()
             if(picker.original){remember(item);replacePart(picker.original.component_id,item.id)}
             else add(item)
-          }}>{count>8?'Quantity limit':picker.original?'Replace with this part':'Add to Build'}</button>
+          }}>{conflict?'Remove current cooler first':count>8?'Quantity limit':picker.original?'Replace with this part':'Add to Build'}</button>
       }}/>
     </PartPicker>}
     <footer><div className="wrap footer-inner"><Logo/><small>© {new Date().getFullYear()} Xodis Technologies</small><button className="text-link" onClick={()=>navigate('support')}>Contact support <ArrowRight size={15}/></button><button className="icon" aria-label="Scroll to top" onClick={()=>window.scrollTo({top:0,behavior:'smooth'})}><ArrowDown className="up" size={19}/></button></div></footer>

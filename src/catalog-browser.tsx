@@ -46,6 +46,7 @@ function Checklist<T extends string>({label,options,selected,available,updating,
   </fieldset>
 }
 const checklistOptions=(values:string[]=[])=>values.map(value=>({value,label:value==='true'?'Yes':value==='false'?'No':value}))
+const unfilteredCategories=new Set<Category>(['psu','nvme','case','fan','accessory'])
 const priceOptions=Object.entries(priceBands).map(([value,band])=>({value:value as keyof typeof priceBands,label:band.label}))
 
 export function CatalogBrowser({category,suppliers,parts,replace,action}:{category?:Category;suppliers:{id:string;name:string}[];parts?:Selection;replace?:string;action:(item:Listing)=>ReactNode}) {
@@ -60,7 +61,7 @@ export function CatalogBrowser({category,suppliers,parts,replace,action}:{catego
   const [availability,setAvailability]=useState<{request:string;options:Record<string,string[]>|null}>()
   const apply=(update:Partial<BrowseInput>)=>setQuery(previous=>({...previous,page:1,...update}))
   const selected=category??selectedCategory
-  const showCompatibilityFilter=Boolean(parts)&&selected!=='psu'
+  const showCompatibilityFilter=Boolean(parts)&&(!selected||!unfilteredCategories.has(selected))
   const request=JSON.stringify({...query,category:selected,parts,replace,compatible:showCompatibilityFilter&&query.compatible})
   const filters=selected?facets[selected]??{}:{}
   useEffect(()=>{

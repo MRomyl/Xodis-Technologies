@@ -155,7 +155,9 @@ label{display:grid;gap:6px;font-size:14px;font-weight:650}
 
 .build-category,.build-selection{display:flex;align-items:center;gap:10px;padding:12px 14px}
 .build-category svg{color:var(--good);flex:none}
-.build-category h3{font-size:16px;letter-spacing:0;margin:0;flex:1}
+.build-category-copy{flex:1;min-width:0}
+.build-category-copy small{display:block;margin-top:5px}
+.build-category h3{font-size:16px;letter-spacing:0;margin:0}
 .build-selection{border-top:1px solid var(--border);font-size:14px}
 .build-selection-details{flex:1;min-width:0;display:grid;gap:4px;overflow-wrap:anywhere}
 .build-selection-details strong{color:var(--good);font-size:13px}
