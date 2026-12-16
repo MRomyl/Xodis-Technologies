@@ -2,7 +2,9 @@
 
 Xodis is a custom PC storefront, configurator and service desk. React and TypeScript power the storefront. Express handles server-side quotes, account sessions and test checkout. PostgreSQL stores components, supplier offers, saved builds, orders and repair requests.
 
-The catalog includes 523 sourced records plus 19 demonstration products and gaming and workstation presets. Imported specifications are separate from retailer offers. Offers in the demonstration catalog are labeled with their source and observation time. Stripe accepts test credentials only and the procurement workflow records administrative approval without transmitting purchases.
+The optional demo seed contains 19 example products and gaming and workstation presets. Existing catalog records can be stocked through the inventory dashboard. Offers in the demonstration catalog are labeled with their source and observation time. Stripe accepts test credentials only and the procurement workflow records administrative approval without transmitting purchases.
+
+The storefront and builder list enabled products with positive Xodis stock. To add or update stock, use **Admin dashboard → Inventory**. The demo can show its labeled sample inventory until a store stock record is entered for the same product.
 
 ## Screenshots
 
@@ -18,13 +20,13 @@ The catalog includes 523 sourced records plus 19 demonstration products and gami
 flowchart LR
   Browser -->|UI / JSON| Express
   Express -->|Query / transaction| PostgreSQL
-  Feed[Authorized feed file] -->|Scheduled ingestion| PostgreSQL
+  Admin[Staff inventory import] -->|Stock and pricing| PostgreSQL
   Express -->|Secret key in test mode| Stripe[Stripe Test Checkout]
   Stripe -->|Signed webhook| Express
   Express -->|Offer and compatibility snapshot| Documents[Quote and invoice PDFs]
 ```
 
-The browser shares builds by UUID and keeps comparison selections in session storage. The server recalculates quotes in cents from enabled components, current observations, matching store bundles, compatibility rules, and configured pricing. Assembly cost and procurement totals are retained in the order's pricing snapshot for administrators. PDF quotes and invoices come from server-calculated data.
+The browser shares builds by UUID and keeps comparison selections in session storage. The server recalculates quotes in cents from enabled components, Xodis stock, compatibility rules, and configured pricing. Assembly cost and procurement totals are retained in the order's pricing snapshot for administrators. PDF quotes and invoices come from server-calculated data.
 
 ## Portfolio mode
 

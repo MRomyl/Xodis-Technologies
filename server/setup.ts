@@ -1,8 +1,6 @@
 import { readFile, readdir } from 'node:fs/promises'
 import { hash } from 'argon2'
 import { pool, transaction } from './db.js'
-import { componentInput, upsertComponent } from './inventory.js'
-import { z } from 'zod'
 import { seed } from './seed.js'
 
 try {
@@ -14,12 +12,8 @@ try {
       await db.query(await readFile(new URL('../db/' + file, import.meta.url), 'utf8'))
       await db.query('INSERT INTO migrations(name) VALUES($1)', [file])
     }
-    for (const [id, name] of [['demo','Xodis demo catalog'],['micro-center','Micro Center'],['amazon','Amazon'],['newegg','Newegg'],['best-buy','Best Buy'],['ingram','Ingram Micro'],['td-synnex','TD SYNNEX'],['dandh','D&H']]) {
-      await db.query('INSERT INTO suppliers(id,name) VALUES($1,$2) ON CONFLICT DO NOTHING',[id,name])
-    }
+    await db.query("INSERT INTO suppliers(id,name) VALUES('demo','Xodis demo catalog') ON CONFLICT DO NOTHING")
     if (process.env.SEED_DEMO === 'true') await seed(db)
-    const catalog = z.array(componentInput).parse(JSON.parse(await readFile(new URL('../data/catalog/components.json',import.meta.url),'utf8')))
-    for (const row of catalog) await upsertComponent(db,row,false)
     const { ADMIN_EMAIL, ADMIN_PASSWORD } = process.env
     if (ADMIN_EMAIL || ADMIN_PASSWORD) {
       if (!ADMIN_EMAIL || !ADMIN_PASSWORD || ADMIN_PASSWORD.length < 16) throw Error('Supply an admin email and password of at least 16 characters.')

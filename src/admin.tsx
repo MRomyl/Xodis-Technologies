@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { api, date, downloadDocument, errorText, money } from './api.js'
-import { stages, type Component, type Settings, type SupplierBundle } from '../server/catalog.js'
+import { stages, type Component, type Settings } from '../server/catalog.js'
 
 type AdminData = {
   settings:Settings
@@ -13,16 +13,12 @@ type AdminData = {
   discounts:{code:string;bps:number;active:boolean}[]
 }
 type History = {id:string;offer_id:string;override_price:number|null;price:number;stock:number;supplier:string;sku:string;location:string;source:string;observed_at:string}
-const sections=['Orders','Catalog','Suppliers','Pricing','Service','Contact Messages','Bundles','Customers','Audit'] as const
+const sections=['Orders','Catalog','Inventory','Pricing','Service','Contact Messages','Customers','Audit'] as const
 export function Admin({onCatalogChange}:{onCatalogChange:()=>Promise<void>}) {
   const [data,setData]=useState<AdminData>()
   const [tab,setTab]=useState<typeof sections[number]>('Orders')
   const [status,setStatus]=useState('')
   const [busy,setBusy]=useState(false)
-  const [bundles,setBundles]=useState<(SupplierBundle&{enabled:boolean})[]>([])
-  const [bundleId,setBundleId]=useState('')
-  const loadBundles=()=>api<typeof bundles>('/admin/bundles').then(setBundles)
-  useEffect(()=>{if(tab==='Bundles') void loadBundles().catch(error=>setStatus(errorText(error)))},[tab])
   const [component,setComponent]=useState('')
   const [history,setHistory]=useState<History[]>([])
   const [overrideOffer,setOverrideOffer]=useState('')
@@ -32,14 +28,11 @@ export function Admin({onCatalogChange}:{onCatalogChange:()=>Promise<void>}) {
   const [catalogPage,setCatalogPage]=useState(1)
   const [catalogMore,setCatalogMore]=useState(false)
   const [stats,setStats]=useState<{category:string;total:number;enabled:number;sourced:number}[]>([])
-  const [syncLog,setSyncLog]=useState<{configured:string[];runs:{id:string;supplier:string;trigger:string;finished_at:string;error:string|null}[]}>({configured:[],runs:[]})
-  const loadSyncLog=()=>api<typeof syncLog>('/admin/supplier-runs').then(setSyncLog)
-  useEffect(()=>{if(tab==='Suppliers') void loadSyncLog().catch(error=>setStatus(errorText(error)))},[tab])
   const [bulk,setBulk]=useState('')
   const [offerFormat,setOfferFormat]=useState('json')
   const [editing,setEditing]=useState('')
   const editRecord=components.find(part=>part.id===editing)
-  const [offerText,setOfferText]=useState(JSON.stringify([{ component_id:'r7600',supplier_id:'micro-center',sku:'example',location:'Set your store',price:17900,shipping:0,stock:0 }],null,2))
+  const [offerText,setOfferText]=useState(JSON.stringify([{ component_id:'r7600',sku:'example',price:17900,shipping:0,stock:0 }],null,2))
   const loadComponents=async()=>{
     const result=await api<{items:Component[];more:boolean}>('/admin/components?q='+encodeURIComponent(catalogSearch)+'&page='+catalogPage)
     setComponents(result.items);setCatalogMore(result.more)
@@ -61,7 +54,7 @@ export function Admin({onCatalogChange}:{onCatalogChange:()=>Promise<void>}) {
     const form=new FormData(event.currentTarget)
     const numeric=(key:string)=>Number(form.get(key))
     void action(async()=>{
-      await api('/admin/settings','PUT',{markup_bps:numeric('markup_bps'),assembly:numeric('assembly'),assembly_cost:numeric('assembly_cost'),shipping:numeric('shipping'),tax_bps:numeric('tax_bps'),minimum_margin_bps:numeric('minimum_margin_bps'),micro_center_location:form.get('micro_center_location')})
+      await api('/admin/settings','PUT',{markup_bps:numeric('markup_bps'),assembly:numeric('assembly'),assembly_cost:numeric('assembly_cost'),shipping:numeric('shipping'),tax_bps:numeric('tax_bps'),minimum_margin_bps:numeric('minimum_margin_bps'),micro_center_location:data?.settings.micro_center_location??''})
       await onCatalogChange()
     })
   }
@@ -109,7 +102,7 @@ export function Admin({onCatalogChange}:{onCatalogChange:()=>Promise<void>}) {
       }}><label>Coverage<textarea name="coverage" required maxLength={1000}/></label><label>Coverage expires<input name="expires_on" type="date" required/></label>
         <button className="button secondary small" disabled={busy}>Save warranty</button></form></details>}
     </article>):<p className="muted">No orders yet.</p>}</section>}
-    {tab==='Pricing'&&<div className="admin-grid"><form className="panel form" onSubmit={submitSettings}><h2>Pricing settings</h2>{([['markup_bps','Markup (basis points)'],['assembly','Assembly fee (cents)'],['assembly_cost','Estimated assembly cost (cents)'],['shipping','Shipping (cents)'],['tax_bps','Estimated tax (basis points)'],['minimum_margin_bps','Minimum margin (basis points)']] as const).map(([key,label])=><label key={key}>{label}<input name={key} type="number" min={0} required defaultValue={data.settings[key]}/></label>)}<label>Preferred Micro Center location<input name="micro_center_location" maxLength={160} defaultValue={data.settings.micro_center_location}/></label><button className="button primary" disabled={busy}>Save settings</button></form><form className="panel form" onSubmit={event=>{event.preventDefault();const form=new FormData(event.currentTarget);void action(()=>api('/admin/discounts','PUT',{code:String(form.get('code')).toUpperCase(),bps:Number(form.get('bps')),active:form.has('active')}))}}><h2>Discount codes</h2>{data.discounts.map(code=><p key={code.code}>{code.code} · {code.bps/100}% · {code.active?'Active':'Inactive'}</p>)}<label>Code<input name="code" required maxLength={32}/></label><label>Discount (basis points)<input name="bps" type="number" min={1} max={5000} required/></label><label className="checkbox"><input name="active" type="checkbox" defaultChecked/>Active</label><button className="button secondary" disabled={busy}>Save discount</button></form></div>}
+    {tab==='Pricing'&&<div className="admin-grid"><form className="panel form" onSubmit={submitSettings}><h2>Pricing settings</h2>{([['markup_bps','Markup (basis points)'],['assembly','Assembly fee (cents)'],['assembly_cost','Estimated assembly cost (cents)'],['shipping','Shipping (cents)'],['tax_bps','Estimated tax (basis points)'],['minimum_margin_bps','Minimum margin (basis points)']] as const).map(([key,label])=><label key={key}>{label}<input name={key} type="number" min={0} required defaultValue={data.settings[key]}/></label>)}<button className="button primary" disabled={busy}>Save settings</button></form><form className="panel form" onSubmit={event=>{event.preventDefault();const form=new FormData(event.currentTarget);void action(()=>api('/admin/discounts','PUT',{code:String(form.get('code')).toUpperCase(),bps:Number(form.get('bps')),active:form.has('active')}))}}><h2>Discount codes</h2>{data.discounts.map(code=><p key={code.code}>{code.code} · {code.bps/100}% · {code.active?'Active':'Inactive'}</p>)}<label>Code<input name="code" required maxLength={32}/></label><label>Discount (basis points)<input name="bps" type="number" min={1} max={5000} required/></label><label className="checkbox"><input name="active" type="checkbox" defaultChecked/>Active</label><button className="button secondary" disabled={busy}>Save discount</button></form></div>}
     {tab==='Catalog'&&<><section className="panel">
       <h2>Catalog statistics</h2><p className="muted">{stats.map(row=>row.category+': '+row.enabled+' enabled / '+row.total+' total ('+row.sourced+' sourced)').join(' · ')}</p>
       <div className="toolbar"><label>Find a component<input value={catalogSearch} onChange={e=>{setCatalogSearch(e.target.value);setCatalogPage(1);setEditing('')}}/></label>
@@ -135,33 +128,16 @@ export function Admin({onCatalogChange}:{onCatalogChange:()=>Promise<void>}) {
         <label>Price in cents (blank clears override)<input type="number" min={0} value={overridePrice} onChange={e=>setOverridePrice(e.target.value)}/></label>
         <button className="button secondary small" disabled={busy}>Save price override</button>
       </form>}</section></div></>}
-    {tab==='Suppliers'&&<div className="admin-grid"><section className="panel"><h2>Supplier health</h2>{data.suppliers.map(supplier=><form className="admin-record supplier-row" key={supplier.id} onSubmit={e=>{e.preventDefault();const interval=Number(new FormData(e.currentTarget).get('interval'));void action(()=>api('/admin/suppliers/'+supplier.id,'PUT',{interval_minutes:interval}))}}><div><strong>{supplier.name}</strong><p>{supplier.last_error??(supplier.last_success?'Synced '+date(supplier.last_success):'No authorized sync recorded')}</p></div><label>Minutes<input name="interval" type="number" min={5} max={1440} defaultValue={supplier.interval_minutes} required/></label><button className="button secondary small" disabled={busy}>Save</button><button type="button" className="button secondary small" disabled={busy||!syncLog.configured.includes(supplier.id)} onClick={()=>void action(async()=>{
-        try {await api('/admin/suppliers/'+supplier.id+'/sync','POST');await onCatalogChange()}
-        finally {await loadSyncLog()}
-      },'Supplier synchronized.')}>Sync now</button></form>)}
-      <h3>Recent sync activity</h3>{syncLog.runs.length?syncLog.runs.map(run=><p className="admin-record" key={run.id}>
-        {run.supplier} · {run.trigger} · {date(run.finished_at)} · {run.error??'Succeeded'}
-      </p>):<p className="muted">No authorized sync activity.</p>}</section>
-    <form className="panel form" onSubmit={e=>{e.preventDefault();void action(async()=>{await api('/admin/offers','PUT',offerFormat==='csv'?{csv:offerText}:JSON.parse(offerText));await onCatalogChange()},'Manual offers imported.')}}><h2>Import manual offers</h2><p className="muted">Provide CSV or a JSON array. Prices and shipping use cents. Reuse the supplier, SKU and location to update an offer.</p><label>Format<select value={offerFormat} onChange={e=>{setOfferFormat(e.target.value);setOfferText('')}}><option value="json">JSON</option><option value="csv">CSV</option></select></label><label>Offer data<textarea rows={14} required value={offerText} onChange={e=>setOfferText(e.target.value)}/></label><button className="button primary" disabled={busy}>Import offers</button></form></div>}
-    {tab==='Bundles'&&<form className="panel form" onSubmit={event=>{
-      event.preventDefault()
-      const fields=new FormData(event.currentTarget), observed=String(fields.get('observed_at'))
+    {tab==='Inventory'&&<form className="panel form" onSubmit={e=>{
+      e.preventDefault()
       void action(async()=>{
-        await api('/admin/bundles','PUT',{...Object.fromEntries(fields),price:Number(fields.get('price')),stock:Number(fields.get('stock')),
-          enabled:fields.has('enabled'),observed_at:new Date(observed).toISOString()})
-        await loadBundles()
-      },'Bundle observation saved.')
-    }}><h2>Micro Center bundles</h2><p className="muted">Record observed pricing and stock for the preferred store. Quotes consider the combined purchase for 24 hours.</p>
-      <label>Bundle<select value={bundleId} onChange={event=>setBundleId(event.target.value)}><option value="">New bundle</option>
-        {bundles.map(bundle=><option key={bundle.id} value={bundle.id}>{bundle.label} · {bundle.location}</option>)}</select></label>
-      <fieldset className="bundle-fields" key={bundleId}><legend>Bundle observation</legend>
-        {([['id','Bundle ID'],['label','Bundle title'],['location','Exact store location'],['sku','Retailer SKU'],['cpu_id','CPU catalog ID'],['motherboard_id','Motherboard catalog ID'],['ram_id','RAM catalog ID'],['product_url','Micro Center product URL']] as const).map(([key,label])=><label key={key}>{label}
-          <input name={key} required type={key==='product_url'?'url':'text'} defaultValue={bundles.find(bundle=>bundle.id===bundleId)?.[key]??''}/></label>)}
-        <label>Price in cents<input name="price" required type="number" min={1} defaultValue={bundles.find(bundle=>bundle.id===bundleId)?.price}/></label>
-        <label>Stock<input name="stock" required type="number" min={0} defaultValue={bundles.find(bundle=>bundle.id===bundleId)?.stock}/></label>
-        <label>Observation (local date and time)<input name="observed_at" required type="datetime-local"/></label>
-        <label className="checkbox"><input type="checkbox" name="enabled" defaultChecked={bundles.find(bundle=>bundle.id===bundleId)?.enabled??true}/> Enabled</label>
-      </fieldset><button className="button primary" disabled={busy}>Save bundle</button></form>}
+        await api('/admin/offers','PUT',offerFormat==='csv'?{csv:offerText}:JSON.parse(offerText))
+        await onCatalogChange()
+      },'Store inventory updated.')
+    }}><h2>Store inventory</h2><p className="muted">Import CSV or JSON with component_id, sku, price in cents, and stock. Use the same SKU to update stock. Set stock to zero to hide the product.</p>
+      <label>Format<select value={offerFormat} onChange={e=>{setOfferFormat(e.target.value);setOfferText('')}}><option value="json">JSON</option><option value="csv">CSV</option></select></label>
+      <label>Inventory data<textarea rows={10} required value={offerText} onChange={e=>setOfferText(e.target.value)}/></label>
+      <button className="button primary" disabled={busy}>Import stock</button></form>}
     {(tab==='Service'||tab==='Contact Messages')&&<section className="panel">
       <h2>{tab==='Service'?'Repair tickets':'Contact messages'}</h2>
       {!data.services.some(item=>item.kind===(tab==='Service'?'repair':'support'))&&<p className="muted">{tab==='Service'?'No repair tickets yet.':'No contact messages yet.'}</p>}

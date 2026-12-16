@@ -53,7 +53,7 @@ function selectedAttributes({category,manufacturer,specs}:AttributeFilters) {
   })) as Record<string,string[]>
 }
 
-export async function catalogFilterOptions(input:AttributeFilters) {
+export async function catalogFilterOptions(input:AttributeFilters,demo:boolean) {
   const {category}=input
   const filters=selectedAttributes(input)
   const keys=Object.keys(category?facets[category]??{}:{})
@@ -69,12 +69,13 @@ export async function catalogFilterOptions(input:AttributeFilters) {
     WHERE spec.key=ANY($2::text[]) AND jsonb_typeof(spec.value) IN ('string','number','boolean')
   ) option
   WHERE c.enabled AND ($1::text IS NULL OR c.category=$1)
+    AND EXISTS (SELECT 1 FROM store_catalog_offers o WHERE o.component_id=c.id AND o.stock>0 AND ($4 OR o.supplier_id='store'))
     AND length(trim(option.value)) BETWEEN 1 AND CASE WHEN option.key='manufacturer' THEN 160 ELSE 100 END
     AND NOT EXISTS (
       SELECT 1 FROM selections selection
       WHERE selection.key<>option.key
         AND (lower(CASE WHEN selection.key='manufacturer' THEN c.manufacturer ELSE c.specs->>selection.key END)=ANY(selection.values)) IS NOT TRUE
-    )`,[category??null,keys,JSON.stringify(filters)])
+    )`,[category??null,keys,JSON.stringify(filters),demo])
   const collator=new Intl.Collator('en',{numeric:true,sensitivity:'base'})
   const values=new Map<string,Map<string,string>>()
   for(const row of rows) {
@@ -110,7 +111,7 @@ export async function browseCatalog(input:z.output<typeof browseInput>,demo:bool
     const field=key==='manufacturer'?'c.manufacturer':`c.specs->>${param(key)}`
     where.push(`lower(${field})=ANY(${param(selected)}::text[])`)
   }
-  const offerWhere=["o.component_id=c.id","($1 OR o.source<>'demo')","(o.source<>'authorized' OR o.observed_at>=now()-s.interval_minutes*interval '2 minutes')","(o.source<>'manual' OR o.observed_at>=now()-interval '7 days')","(o.supplier_id<>'micro-center' OR o.location=(SELECT micro_center_location FROM store_settings))"]
+  const offerWhere=["o.component_id=c.id","o.stock>0","($1 OR o.supplier_id='store')"]
   const suppliers=selectedValues(input.supplier)
   if(suppliers.length) offerWhere.push('o.supplier_id=ANY('+param(suppliers)+'::text[])')
   if(input.priceBands.length) {
@@ -123,12 +124,10 @@ export async function browseCatalog(input:z.output<typeof browseInput>,demo:bool
   }
   if(input.min!==undefined) offerWhere.push('o.price>='+param(input.min))
   if(input.max!==undefined) offerWhere.push('o.price<='+param(input.max))
-  if(input.stock) offerWhere.push('o.stock>0')
-  if(suppliers.length||input.priceBands.length||input.min!==undefined||input.max!==undefined||input.stock) where.push('offer.id IS NOT NULL')
   const specKey=input.specSort&&Object.hasOwn(allowed,input.specSort)?param(input.specSort):null
   const sorting={name:'c.name',price:'offer.price ASC NULLS LAST','price-desc':'offer.price DESC NULLS LAST',manufacturer:'lower(c.manufacturer),c.name',availability:'offer.stock DESC NULLS LAST',newest:"COALESCE(c.released_on,CASE WHEN c.specs->>'launchYear' ~ '^[0-9]{4}$' THEN make_date((c.specs->>'launchYear')::int,1,1) END) DESC NULLS LAST",spec:specKey?`CASE WHEN jsonb_typeof(c.specs->${specKey}::text)='number' THEN (c.specs->>${specKey})::numeric END DESC NULLS LAST, c.specs->>${specKey} NULLS LAST`:'c.name'}
-  const query=`FROM components c LEFT JOIN LATERAL (
-     SELECT o.*,s.name supplier FROM catalog_offers o JOIN suppliers s ON s.id=o.supplier_id WHERE ${offerWhere.join(' AND ')}
+  const query=`FROM components c JOIN LATERAL (
+     SELECT o.*,s.name supplier FROM store_catalog_offers o JOIN suppliers s ON s.id=o.supplier_id WHERE ${offerWhere.join(' AND ')}
      ORDER BY (o.stock>0) DESC, (o.source='demo'), o.price+o.shipping,o.id LIMIT 1
    ) offer ON true WHERE ${where.join(' AND ')}`
   const order=` ORDER BY ${sorting[input.sort]},c.id`

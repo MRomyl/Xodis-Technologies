@@ -112,8 +112,8 @@ test('staff dashboard sections and order operations render',async({page})=>{
   await page.getByRole('button',{name:'Sign in',exact:true}).click()
   await page.getByRole('button',{name:'Admin dashboard'}).click()
   const tabs=[
-    ['Orders','Orders'],['Catalog','Catalog statistics'],['Suppliers','Supplier health'],
-    ['Pricing','Pricing settings'],['Service','Repair tickets'],['Contact Messages','Contact messages'],['Bundles','Micro Center bundles'],
+    ['Orders','Orders'],['Catalog','Catalog statistics'],['Inventory','Store inventory'],
+    ['Pricing','Pricing settings'],['Service','Repair tickets'],['Contact Messages','Contact messages'],
     ['Customers','Customers and staff'],['Audit','Audit log'],
   ]
   for(const [tab,heading] of tabs) {
@@ -126,8 +126,8 @@ test('staff dashboard sections and order operations render',async({page})=>{
   await expect(page.getByText(message,{exact:true})).toHaveCount(0)
   await page.getByRole('button',{name:'Pricing',exact:true}).click()
   await expect(page.getByLabel('Estimated assembly cost (cents)')).toBeVisible()
-  await page.getByRole('button',{name:'Bundles',exact:true}).click()
-  await expect(page.getByLabel('Exact store location')).toBeVisible()
+  await page.getByRole('button',{name:'Inventory',exact:true}).click()
+  await expect(page.getByLabel('Inventory data')).toBeVisible()
 })
 
 test('builder categories, pricing updates, contradictory filters, and cooler exclusivity',async({page})=>{

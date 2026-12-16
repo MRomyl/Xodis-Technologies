@@ -49,9 +49,6 @@ services:
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
       SMTP_URL: ${SMTP_URL:-}
       SMTP_FROM: ${SMTP_FROM:-}
-      AUTHORIZED_FEEDS: ${AUTHORIZED_FEEDS:-}
-    volumes:
-      - ./deploy/feeds:/feeds:ro
     networks: [edge,database]
     depends_on:
       migrate:
