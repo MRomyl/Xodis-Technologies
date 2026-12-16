@@ -245,3 +245,14 @@ body:has(.part-picker[open]){overflow:hidden}
 .business-order details form{padding-top:12px}
 
 .contact-message-body{white-space:pre-wrap;overflow-wrap:anywhere}
+
+.builder-mode{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+.builder-mode .lead{margin:0}
+.builder-mode .checkbox{white-space:nowrap}
+.builder-guidance{margin-bottom:16px}
+.builder-guidance p{margin:0;color:var(--muted)}
+.builder-guidance h2{scroll-margin-top:16px}
+.builder-guidance-progress{display:flex;align-items:center;gap:12px;margin-bottom:10px;font-size:13px;color:var(--muted)}
+.builder-guidance-progress progress{height:7px;width:100%;max-width:160px;accent-color:var(--accent)}
+.builder-guidance .text-link{margin-top:12px}
+.builder-guidance-nav{justify-content:space-between;margin:14px 0}

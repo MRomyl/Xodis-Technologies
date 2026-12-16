@@ -19,13 +19,19 @@ type Saved = { id:string;name:string;shared:boolean;parts:Selection }
 type Order = { id:string;stage:number;total:number;created_at:string;paid_at?:string;payment_mode?:string;events:{stage:number;created_at:string}[] }
 type View = 'home'|'builder'|'builds'|'components'|'repair'|'support'|'account'|'cart'|'admin'|'products'|'compare'|'not-found'
 const icons = { cpu:Cpu,gpu:Microchip,motherboard:CircuitBoard,ram:Layers,nvme:HardDrive,sata:HardDrive,psu:Power,case:Box,air:Fan,aio:Fan,fan:Fan,os:Monitor,thermal:Fan,accessory:Box,network:CircuitBoard,monitor:Monitor,peripheral:Box }
-const builderGroups: {id:string;name:string;categories:Category[]}[] = [
-  {id:'core',name:'Core Components',categories:['cpu','motherboard','ram','gpu','psu']},
-  {id:'storage',name:'Storage',categories:['nvme','sata']},
-  {id:'case',name:'Case & Accessories',categories:['case','fan','accessory']},
-  {id:'cooling',name:'CPU Cooling',categories:['air','aio','thermal']},
-  {id:'expansion',name:'Expansion & Networking',categories:['network']},
-  {id:'software',name:'Operating System & Peripherals',categories:['os','monitor','peripheral']},
+const builderGroups: {id:string;name:string;categories:Category[];guidance:string}[] = [
+  {id:'core',name:'Core Components',categories:['cpu','motherboard','ram','gpu','psu'],
+    guidance:'Start with a processor, then choose a motherboard with the same socket and memory that matches the board. Add a graphics card if your build needs one, then use the PSU recommendation in the summary to choose a power supply.'},
+  {id:'storage',name:'Storage',categories:['nvme','sata'],
+    guidance:'Choose at least one drive for your operating system and files. An NVMe drive fits a supported M.2 slot. A SATA drive can be added if your board and case have room.'},
+  {id:'case',name:'Case & Accessories',categories:['case','fan','accessory'],
+    guidance:'Choose a case that fits your motherboard and graphics card. Check how many fans come with the case before adding extras. Case accessories are optional.'},
+  {id:'cooling',name:'CPU Cooling',categories:['air','aio','thermal'],
+    guidance:'Choose an air or liquid CPU cooler that supports your processor socket. Check the air cooler height or liquid radiator size against your case. Check whether the cooler already includes thermal paste.'},
+  {id:'expansion',name:'Expansion & Networking',categories:['network'],
+    guidance:'This step is optional. Add a network card if you need Wi-Fi or Ethernet that your motherboard does not already provide. Check for a free expansion slot.'},
+  {id:'software',name:'Operating System & Peripherals',categories:['os','monitor','peripheral'],
+    guidance:'Add an operating system license, monitor, keyboard, or other peripherals if you need them. You can skip this step if you already have what you need.'},
 ]
 const repeatableCategories: Category[] = ['nvme','sata','fan','ram','thermal','accessory','network','monitor','peripheral']
 const landingCategories: Category[] = ['cpu','gpu','motherboard','ram']
@@ -91,6 +97,15 @@ function App() {
   const [cart,setCart]=useState(()=>localParts('xodis_cart'))
   const [saved,setSaved]=useState<Saved>()
   const [picker,setPicker]=useState<{category:Category;original?:Selection[number];inStock?:boolean}|null>(null)
+  const [guidedBuild,setGuidedBuild]=useState(()=>localStorage.getItem('xodis_builder_guidance')==='true')
+  const [guidanceStep,setGuidanceStep]=useState(0)
+  const guidanceHeading=useRef<HTMLHeadingElement>(null)
+  const currentGroup=builderGroups[guidanceStep]
+  const visibleGroups=guidedBuild?(currentGroup?[currentGroup]:[]):builderGroups
+  useEffect(()=>{localStorage.setItem('xodis_builder_guidance',String(guidedBuild))},[guidedBuild])
+  useEffect(()=>{
+    if(view==='builder'&&guidedBuild) guidanceHeading.current?.focus()
+  },[view,guidedBuild,guidanceStep])
   const [quote,setQuote]=useState<Quote>()
   const [quoteError,setQuoteError]=useState('')
   const [discount,setDiscount]=useState('')
@@ -292,7 +307,19 @@ function App() {
         <Recommendations key={location.search} onBuild={selection=>{setParts(selection);setSaved(undefined);navigate('builder')}}/>
       </Suspense>}
       {(view==='builder'||view==='cart')&&<div className="split"><div>
-        {view==='builder'?<><p className="lead">Choose your parts. Compatibility and price update as you go.</p>
+        {view==='builder'?<>
+          <div className="builder-mode">
+            <p className="lead">Choose your parts. Compatibility and price update as you go.</p>
+            <label className="checkbox"><input type="checkbox" checked={guidedBuild}
+              onChange={event=>setGuidedBuild(event.target.checked)}/> Guided build</label>
+          </div>
+          {guidedBuild&&<div className="panel builder-guidance">
+            <div className="builder-guidance-progress"><span>Step {guidanceStep+1} of {builderGroups.length+1}</span>
+              <progress aria-label="Build guide progress" value={guidanceStep+1} max={builderGroups.length+1}/></div>
+            <h2 id="builder-guidance-heading" ref={guidanceHeading} tabIndex={-1}>{currentGroup?.name??'Review your build'}</h2>
+            <p>{currentGroup?.guidance??'Check the parts, estimated total, and compatibility notes in your build summary before adding it to the cart.'}</p>
+            {!currentGroup&&<a className="text-link" href="#build-summary">Go to build summary <ArrowRight size={15}/></a>}
+          </div>}
           {catalog?.bundles?.length?<section className="panel" aria-label="Micro Center bundle options"><h2>Micro Center bundles</h2>{catalog.bundles.map(bundle=>{
             const ids=[bundle.cpu_id,bundle.motherboard_id,bundle.ram_id]
             return <article className="admin-record" key={bundle.id}><div><strong>{bundle.label}</strong>
@@ -303,8 +330,8 @@ function App() {
                 ...ids.map(component_id=>({component_id,quantity:1})),
               ])}>Use bundle components</button></article>
           })}<p className="muted">Quotes apply the combined price when it lowers the parts cost or supplies an otherwise unavailable component.</p></section>:null}
-          {builderGroups.map(group=><section className="build-group" key={group.id} aria-labelledby={'build-group-'+group.id}>
-          <h2 id={'build-group-'+group.id}>{group.name}</h2>
+          {visibleGroups.map(group=><section className="build-group" key={group.id} aria-labelledby={guidedBuild?'builder-guidance-heading':'build-group-'+group.id}>
+          {!guidedBuild&&<h2 id={'build-group-'+group.id}>{group.name}</h2>}
           {group.categories.map(key=>{
             const Icon=icons[key]
             const conflict=conflictingCooler(key)
@@ -333,7 +360,12 @@ function App() {
               })}
             </section>
           })}
-        </section>)}<div className="actions builder-tools">{parts.length>0&&<button className="button secondary" onClick={()=>exportBuild(parts,saved?.name??'Custom PC')}><Download size={17}/> Export build</button>}</div>
+        </section>)}
+          {guidedBuild&&<div className="actions builder-guidance-nav" role="group" aria-label="Build guide steps">
+            <button className="button secondary" type="button" disabled={guidanceStep===0} onClick={()=>setGuidanceStep(step=>step-1)}>Back</button>
+            {currentGroup&&<button className="button primary" type="button" onClick={()=>setGuidanceStep(step=>step+1)}>Next <ArrowRight size={16}/></button>}
+          </div>}
+          <div className="actions builder-tools">{parts.length>0&&<button className="button secondary" onClick={()=>exportBuild(parts,saved?.name??'Custom PC')}><Download size={17}/> Export build</button>}</div>
           {parts.length>0&&(account?<form className="panel save-form" key={saved?.id??'new'} onSubmit={save}><h2>Save configuration</h2><label>Build name<input name="name" maxLength={160} required defaultValue={saved?.name ?? 'My Xodis build'}/></label><label className="checkbox"><input type="checkbox" name="shared" defaultChecked={saved?.shared}/> Create a public share link</label><div className="actions"><button className="button secondary" disabled={busy}>Save build</button>{saved&&<button className="button secondary" value="duplicate" disabled={busy}>Save as a copy</button>}</div>{saved?.shared&&<label>Share link<input readOnly value={location.origin+'/builder?share='+saved.id} onFocus={e=>e.currentTarget.select()}/></label>}</form>:<button className="text-link" onClick={()=>navigate('account')}>Sign in to save and share your build <ArrowRight size={16}/></button>)}
         </>:cart.length?<>{cart.map(item=>{const part=catalog?.components.find(p=>p.id===item.component_id);return <div className="panel cart-row" key={item.component_id}><div><h3>{part?.name ?? item.component_id}</h3><small>Quantity {item.quantity}</small></div><button className="icon" aria-label={'Remove one '+(part?.name??item.component_id)} onClick={()=>remove(item.component_id)}><Minus size={19}/></button></div>})}<button className="text-link" onClick={()=>{setParts(cart);setSaved(undefined);navigate('builder')}}>Edit configuration <ArrowRight size={16}/></button></>:<Empty><p>Your cart is empty.</p><button className="button primary" onClick={()=>navigate('builder')}>Build a PC <ArrowRight size={16}/></button></Empty>}
       </div><aside id="build-summary" className="panel summary"><h2>{view==='cart'?'Order summary':'Build summary'}</h2>
